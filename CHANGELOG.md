@@ -1,3 +1,10 @@
+# [1.1.0](https://github.com/BugSplat-Git/bugsplat-electron/compare/v1.0.0...v1.1.0) (2026-11-30)
+
+
+### Features
+
+* **example:** restyle the example app to match the BugSplat sample design ([#14](https://github.com/BugSplat-Git/bugsplat-electron/issues/14)) ([93e0891](https://github.com/BugSplat-Git/bugsplat-electron/commit/93e0891cf287aa14cf8c873854f34aac5e73e94b))
+
 # 1.0.0 (2026-10-20)
 
 
