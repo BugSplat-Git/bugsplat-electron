@@ -9,6 +9,9 @@ concurrency:
     group: ci-${{ github.ref }}
     cancel-in-progress: true
 
+permissions:
+    contents: read
+
 jobs:
     test:
         runs-on: ubuntu-latest
@@ -62,17 +65,21 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
+                # A bare major installs that line's latest patch, so CI tracks what apps ship.
+                # 42.10.1 stays pinned: it is the first release with reliable OOM crash keys.
                 include:
                     - os: ubuntu-latest
                       electron: 42.10.1
                     - os: ubuntu-latest
-                      electron: 43.4.1
+                      electron: '43'
                     - os: ubuntu-latest
-                      electron: 44.0.0
+                      electron: '44'
+                    - os: ubuntu-latest
+                      electron: '45'
                     - os: macos-latest
-                      electron: 44.0.0
+                      electron: '45'
                     - os: windows-latest
-                      electron: 44.0.0
+                      electron: '45'
         steps:
             - uses: actions/checkout@v7
 
