@@ -163,7 +163,7 @@ A renderer can hang while no JavaScript is running, for example in a blocking na
 - On Linux, Electron makes the renderer crash on its IO thread instead, so the minidump's crashing thread is the IO thread and the hung main thread appears beside it.
 - Mac App Store builds can't write the minidump, so the SDK leaves the renderer running there.
 
-The page goes away, as with Chromium's "Exit page" button, which is why this is off by default. Renderers whose JavaScript stack was collected are never ended.
+The page goes away, as with Chromium's "Exit page" button, which is why this is off by default. The SDK ends a renderer only when collecting its JavaScript stack timed out. When the stack can't be collected for another reason (the page lacks the `Document-Policy` header, as every `loadFile()` page does, or `collectStack` is `false`), the hang may be in JavaScript, so the renderer is left running.
 
 `crashed` and `oom` renderer exits already produce a minidump, so they don't create a second JavaScript report by default; `processGone: { renderer: 'all' }` changes that. `killed`, `memory-eviction` and `clean-exit` are never reported unless listed explicitly.
 

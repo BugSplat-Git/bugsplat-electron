@@ -114,9 +114,11 @@ export interface UnresponsiveOptions {
     /** Post a report even when no JS stack could be collected. Default `true`. */
     reportWithoutStack?: boolean;
     /**
-     * When no JS stack could be collected (the renderer is stuck in native code), end the hung
-     * renderer with `webContents.forcefullyCrashRenderer()` so Crashpad writes a minidump of it.
-     * The page goes away, as with Chromium's "Exit page". Default `false`.
+     * When collecting the JS stack times out, so no JavaScript is running (the renderer is stuck
+     * in native code), end the hung renderer with `webContents.forcefullyCrashRenderer()` so
+     * Crashpad writes a minidump of it. The page goes away, as with Chromium's "Exit page".
+     * Hangs whose stack can't be collected for another reason are left alone: they may be in
+     * JavaScript. Default `false`.
      */
     crashRendererWithoutStack?: boolean;
 }

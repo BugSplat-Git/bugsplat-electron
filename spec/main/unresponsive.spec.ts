@@ -243,6 +243,27 @@ describe('installUnresponsive', () => {
             expect(contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
         });
 
+        it('leaves a renderer whose stack could not be collected for another reason', async () => {
+            const notOptedIn = setup(
+                { crashRendererWithoutStack: true },
+                fakeContents(
+                    async () => `${NOT_OPTED_IN_PREFIX} for JS call stacks in crash reports`,
+                ),
+            );
+            notOptedIn.contents.emit('unresponsive');
+            const notCollected = setup({ crashRendererWithoutStack: true, collectStack: false });
+            notCollected.contents.emit('unresponsive');
+            await flush();
+            expect(
+                notOptedIn.report.mock.calls[0][0].contextAttributes?.['bugsplat.stackStatus'],
+            ).toBe('not-opted-in');
+            expect(notOptedIn.contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
+            expect(
+                notCollected.report.mock.calls[0][0].contextAttributes?.['bugsplat.stackStatus'],
+            ).toBe('unavailable');
+            expect(notCollected.contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
+        });
+
         it('is off by default', async () => {
             const { contents } = setup({}, hungInNativeCode());
             contents.emit('unresponsive');

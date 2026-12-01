@@ -147,7 +147,10 @@ export function installUnresponsive(
                         },
                     });
                 }
-                if (collected.status !== 'collected' && options.crashRendererWithoutStack) {
+                // Only a timeout means no JavaScript is running. A page that hasn't opted in to
+                // call stacks (every loadFile() page among them) may well be hung in JavaScript,
+                // and a dump of that shows V8's internals, not the hang.
+                if (collected.status === 'timeout' && options.crashRendererWithoutStack) {
                     crashHungRenderer(generation);
                 }
             } catch (error) {
