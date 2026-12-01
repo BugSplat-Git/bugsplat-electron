@@ -97,27 +97,27 @@ That's it. Throw an error in either process, or call `process.crash()`, and the 
 
 `init()` accepts the following options. Everything but `database` is optional.
 
-| Option                | Type                           | Default               | Description                                                                                                                                                             |
-| --------------------- | ------------------------------ | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `database`            | `string`                       | —                     | Your BugSplat database. Without it reporting is disabled (with a warning).                                                                                              |
-| `application`         | `string`                       | `app.name`            | Application name (`product` on native reports, `appName` on JS reports).                                                                                                |
-| `version`             | `string`                       | `app.getVersion()`    | Application version.                                                                                                                                                    |
-| `appKey`              | `string`                       |                       | Application key (`key` on native reports).                                                                                                                              |
-| `user`, `email`       | `string`                       |                       | User identity. `email` is what BugSplat's Electron endpoint reads today; `user` is searchable as an attribute.                                                          |
-| `description`         | `string`                       |                       | Description (`comments` on native reports).                                                                                                                             |
-| `notes`               | `string`                       |                       | Notes (`notes` on native reports, `notes` attribute on JS reports).                                                                                                     |
-| `attributes`          | `Record<string, string>`       | `{}`                  | Searchable key/value attributes, applied to native crash keys and JS reports.                                                                                           |
-| `additionalFilePaths` | `string[]`                     | `[]`                  | Files attached to main-process JS reports (10 MB total).                                                                                                                |
-| `native`              | `false \| NativeOptions`       | see below             | `crashReporter.start()` options. `false` disables native reporting.                                                                                                     |
-| `preload`             | `false \| PreloadOptions`      | `{ register: true }`  | Automatic preload registration (see [Renderer setup](#renderer-setup)).                                                                                                 |
-| `main`                | `MainProcessOptions`           | see below             | Main-process JS error handling.                                                                                                                                         |
-| `renderer`            | `RendererCaptureOptions`       | capture everything    | Defaults pushed to every renderer (`captureErrors`, `captureUnhandledRejections`, `includeUrl`).                                                                        |
-| `processGone`         | `ProcessGoneOptions`           | minidump-less reasons | Companion JS reports for `render-process-gone` / `child-process-gone` (see [How it works](#how-it-works)).                                                              |
-| `unresponsive`        | `false \| UnresponsiveOptions` | see below             | Renderer hang reports.                                                                                                                                                  |
-| `transport`           | `'node' \| 'net' \| fetch`     | `'node'`              | `'net'` sends JS reports through Electron's network stack from an in-memory session (system proxy, PAC and enterprise certificates; your app's cookies are never sent). |
-| `beforePost`          | `(report) => report \| null`   |                       | Inspect, modify or drop (`null`) every report before it is sent.                                                                                                        |
-| `trustSender`         | `(event) => boolean`           | top-level frames only | Which renderer frames may post reports or change identity.                                                                                                              |
-| `logger`              | `Logger \| null`               | `console`             | SDK diagnostics. `null` silences them.                                                                                                                                  |
+| Option                | Type                           | Default                          | Description                                                                                                                                                                                       |
+| --------------------- | ------------------------------ | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `database`            | `string`                       | —                                | Your BugSplat database. Without it reporting is disabled (with a warning).                                                                                                                        |
+| `application`         | `string`                       | `app.name`                       | Application name (`product` on native reports, `appName` on JS reports).                                                                                                                          |
+| `version`             | `string`                       | `app.getVersion()`               | Application version.                                                                                                                                                                              |
+| `appKey`              | `string`                       |                                  | Application key (`key` on native reports).                                                                                                                                                        |
+| `user`, `email`       | `string`                       |                                  | User identity. `email` is what BugSplat's Electron endpoint reads today; `user` is searchable as an attribute.                                                                                    |
+| `description`         | `string`                       |                                  | Description (`comments` on native reports).                                                                                                                                                       |
+| `notes`               | `string`                       |                                  | Notes (`notes` on native reports, `notes` attribute on JS reports).                                                                                                                               |
+| `attributes`          | `Record<string, string>`       | `{}`                             | Searchable key/value attributes, applied to native crash keys and JS reports.                                                                                                                     |
+| `additionalFilePaths` | `string[]`                     | `[]`                             | Files attached to main-process JS reports (10 MB total).                                                                                                                                          |
+| `native`              | `false \| NativeOptions`       | see below                        | `crashReporter.start()` options. `false` disables native reporting.                                                                                                                               |
+| `preload`             | `false \| PreloadOptions`      | `{ register: true }`             | Automatic preload registration (see [Renderer setup](#renderer-setup)).                                                                                                                           |
+| `main`                | `MainProcessOptions`           | see below                        | Main-process JS error handling.                                                                                                                                                                   |
+| `renderer`            | `RendererCaptureOptions`       | capture everything               | Defaults pushed to every renderer (`captureErrors`, `captureUnhandledRejections`, `includeUrl`).                                                                                                  |
+| `processGone`         | `ProcessGoneOptions`           | minidump-less reasons            | Companion JS reports for `render-process-gone` / `child-process-gone` (see [How it works](#how-it-works)).                                                                                        |
+| `unresponsive`        | `false \| UnresponsiveOptions` | see below                        | Renderer hang reports.                                                                                                                                                                            |
+| `transport`           | `'node' \| 'net' \| fetch`     | `'node'`                         | `'net'` sends JS reports through Electron's network stack from an in-memory session (system proxy, PAC and enterprise certificates; your app's cookies are never sent).                           |
+| `beforePost`          | `(report) => report \| null`   |                                  | Inspect, modify or drop (`null`) every report before it is sent.                                                                                                                                  |
+| `trustSender`         | `(event) => boolean`           | top-level frames, no `<webview>` | Which renderer frames may read the identity, change it and post reports. Set it if your app loads third-party pages in its own windows (see [Identity and attributes](#identity-and-attributes)). |
+| `logger`              | `Logger \| null`               | `console`                        | SDK diagnostics. `null` silences them.                                                                                                                                                            |
 
 `native`: `submitURL` (default `https://{database}.bugsplat.com/post/electron/v2/crash.php`), `productName`, `uploadToServer` (`true`), `ignoreSystemCrashHandler` (`true`), `rateLimit` (`false`), `compress` (`true`), `extra` (main-process crash keys), `globalExtra` (crash keys sent with every process; they cannot change after startup, so identity fields are rejected here).
 
@@ -162,8 +162,19 @@ The renderer client (`init()` / `getClient()` from `@bugsplat/electron/renderer`
 `setUser`, `setEmail`, `setAppKey`, `setDescription`, `setNotes` and `setAttribute` can be called from the main process or from any renderer. Every change is applied to:
 
 1. the main-process JavaScript client,
-2. `crashReporter.addExtraParameter()` in the main process **and in every renderer** (Crashpad crash keys are per process), and
-3. every renderer's JavaScript client.
+2. `crashReporter.addExtraParameter()` in the main process **and in every trusted renderer** (Crashpad crash keys are per process), and
+3. every trusted renderer's JavaScript client.
+
+A renderer is trusted when its top-level frame passes `trustSender`. By default that is every top-level frame except `<webview>` guests, which usually show third-party content. A page that isn't trusted can't read the identity, change it or post reports. If your app opens third-party pages in its own windows (a sign-in provider in a `BrowserWindow`, say), set `trustSender` so only your pages are trusted:
+
+```ts
+init({
+    database,
+    trustSender: (event) => event.senderFrame?.url.startsWith('app://') ?? false,
+});
+```
+
+The identity holds at most 256 attributes, and renderers can change it up to 20 times in a burst, then 5 times a second.
 
 Crashpad limits crash key names to 39 bytes and values to 20,320 bytes; longer names are kept for JavaScript reports only and longer values are truncated. Values above ~4 KB may be uploaded in chunks (`key__1`, `key__2`, …). The names `product`, `version`, `key`, `email`, `comments`, `notes`, `user`, `ipAddress` and anything starting with `electron.` or `bugsplat.` are reserved — use the dedicated setters.
 
