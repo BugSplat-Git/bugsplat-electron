@@ -1,7 +1,7 @@
 import { app, dialog } from 'electron';
 import { promises as fs } from 'node:fs';
 import { url as inspectorUrl } from 'node:inspector';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import watchdogSource from 'virtual:main-watchdog-worker';
 import type { Logger } from '../../shared/logger';
@@ -56,41 +56,79 @@ export function defaultPendingHangPath(): string {
     }
 }
 
+let claims = 0;
+
 /**
- * Post a hang report the watchdog left on disk, through the client (so `beforePost` and the
- * transport apply), then delete the file. Resolves `false` when there was nothing to post.
+ * Post the hang report(s) the watchdog left on disk through the client (so `beforePost` and the
+ * transport apply), under the database, application, version and identity of the session that
+ * hung. Each file is first renamed to a name only this call uses, so a newer report the watchdog
+ * writes meanwhile is never deleted. At the next launch (`next-launch`) files claimed by a run
+ * that was killed mid-post are posted too. Resolves how many reports were posted.
  */
 export async function postPendingHang(
     client: BugSplatElectron,
     pendingPath: string,
     postedFrom: Extract<PostedFrom, 'pending' | 'next-launch'>,
     logger: Logger,
-): Promise<boolean> {
+): Promise<number> {
     if (!pendingPath) {
-        return false;
+        return 0;
     }
-    let text: string;
-    try {
-        text = await fs.readFile(pendingPath, 'utf8');
-    } catch {
-        return false;
+    const directory = dirname(pendingPath);
+    const stem = basename(pendingPath, '.json');
+    let candidates = [pendingPath];
+    if (postedFrom === 'next-launch') {
+        const names = await fs.readdir(directory).catch(() => [] as string[]);
+        const claimed = names
+            .filter((name) => name.startsWith(`${stem}.`) && name.endsWith('.claimed.json'))
+            .map((name) => join(directory, name));
+        candidates = [...claimed, pendingPath];
     }
-    const report = parsePendingHang(text);
-    try {
-        if (report) {
+    let posted = 0;
+    for (const candidate of candidates) {
+        claims += 1;
+        const claim = join(
+            directory,
+            `${stem}.${process.pid}-${Date.now()}-${claims}.claimed.json`,
+        );
+        try {
+            await fs.rename(candidate, claim);
+        } catch {
+            continue; // nothing there, or another call claimed it first
+        }
+        try {
+            const pending = parsePendingHang(await fs.readFile(claim, 'utf8'));
+            if (!pending) {
+                logger.warn(`ignoring an unreadable main-process hang report: ${candidate}`);
+                continue;
+            }
+            const { report, session } = pending;
             await client.report({
                 kind: 'crash',
                 origin: 'main.unresponsive',
                 error: toMainHangError(report),
                 contextAttributes: mainHangAttributes(report, postedFrom),
+                options: {
+                    appKey: session.identity.appKey || undefined,
+                    user: session.identity.user || undefined,
+                    email: session.identity.email || undefined,
+                    description: session.identity.description || undefined,
+                    attributes: { ...session.identity.attributes },
+                },
+                target: {
+                    database: session.database,
+                    application: session.application,
+                    version: session.version,
+                },
             });
-        } else {
-            logger.warn(`ignoring an unreadable main-process hang report: ${pendingPath}`);
+            posted += 1;
+        } catch (error) {
+            logger.error('failed to post a pending main-process hang report', error);
+        } finally {
+            await fs.rm(claim, { force: true }).catch(() => undefined);
         }
-    } finally {
-        await fs.rm(pendingPath, { force: true }).catch(() => undefined);
     }
-    return report !== null;
+    return posted;
 }
 
 export const defaultMainUnresponsiveDeps = (): MainUnresponsiveDeps => ({

@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
     resolveOptions,
@@ -26,12 +26,30 @@ import {
     pingIntervalFor,
     serializePendingHang,
     toMainHangError,
+    type HangSession,
     type MainToWorker,
     type WatchdogConfig,
     type WatchdogFrame,
     type WorkerToMain,
 } from '../../src/main/signals/main-watchdog';
 import { createTestClient, postedExceptions } from '../helpers/client';
+
+/** The session a pending report was written by (what the worker saves next to the report). */
+const savedSession = (overrides: Partial<HangSession> = {}): HangSession => ({
+    database: 'fred',
+    application: 'app',
+    version: '1.0.0',
+    identity: {
+        seq: 3,
+        appKey: 'old-key',
+        user: 'Old User',
+        email: 'old@bugsplat.com',
+        description: '',
+        notes: '',
+        attributes: { plan: 'old' },
+    },
+    ...overrides,
+});
 
 const config = { thresholdMs: 5000, intervalMs: 1000, reportIntervalMs: 60_000, debugging: false };
 
@@ -199,7 +217,16 @@ describe('delivery and the pending file', () => {
         const report = buildMainHangReport(6000, 'collected', [
             { functionName: 'spin', url: 'file:///app/main.js', line: 1, column: 1 },
         ]);
-        expect(parsePendingHang(serializePendingHang(report))).toEqual(report);
+        const session = savedSession();
+        expect(parsePendingHang(serializePendingHang(report, session))).toEqual({
+            report,
+            session,
+        });
+        // The session is required: without it the report could be filed under the wrong release.
+        expect(parsePendingHang(JSON.stringify({ format: 1, report }))).toBeNull();
+        expect(
+            parsePendingHang(serializePendingHang(report, savedSession({ database: '' }))),
+        ).toBeNull();
         expect(parsePendingHang('not json')).toBeNull();
         expect(parsePendingHang('{"format":2,"report":{}}')).toBeNull();
         expect(
@@ -340,10 +367,12 @@ describe('installMainUnresponsive', () => {
                 buildMainHangReport(9000, 'collected', [
                     { functionName: 'spin', url: 'file:///app/main.js', line: 4, column: 2 },
                 ]),
+                savedSession(),
             ),
         );
         worker.fromWorker({ type: 'pending' });
-        await vi.waitFor(() => expect(existsSync(pendingPath)).toBe(false));
+        // Claimed (renamed) first, posted, then the claimed copy is deleted.
+        await vi.waitFor(() => expect(readdirSync(dirname(pendingPath))).toEqual([]));
         expect(beforePost).toHaveBeenCalledTimes(1);
         expect(postedExceptions(lastBody())[0].stack).toContain(
             'at spin (file:///app/main.js:4:2)',
@@ -449,33 +478,92 @@ describe('installMainUnresponsive', () => {
 
 describe('postPendingHang (next launch)', () => {
     const pendingFile = (contents?: string) => {
-        const path = join(mkdtempSync(join(tmpdir(), 'bugsplat-hang-')), 'pending.json');
+        const path = join(mkdtempSync(join(tmpdir(), 'bugsplat-hang-')), 'pending-main-hang.json');
         if (contents !== undefined) {
             writeFileSync(path, contents);
         }
         return path;
     };
+    const hang = (session = savedSession()) =>
+        serializePendingHang(buildMainHangReport(12_000, 'timeout', []), session);
+    const field = (body: FormData, name: string) => String(body.get(name));
 
-    it('posts the report left by a killed run and deletes the file', async () => {
-        const { client, lastBody } = createTestClient();
-        const path = pendingFile(serializePendingHang(buildMainHangReport(12_000, 'timeout', [])));
-        expect(await postPendingHang(client, path, 'next-launch', client.logger)).toBe(true);
+    it("posts the report left by a killed run under that run's identity, then deletes the file", async () => {
+        const beforePost = vi.fn((report: PendingReport) => report);
+        const { client, lastBody, fetchSpy, store } = createTestClient({ beforePost });
+        store.apply({ appKey: 'new-key', user: 'New User', attributes: { plan: 'new' } });
+        const path = pendingFile(hang());
+        expect(await postPendingHang(client, path, 'next-launch', client.logger)).toBe(1);
         expect(existsSync(path)).toBe(false);
-        expect(JSON.parse(String(lastBody().get('attributes')))).toMatchObject({
+        // beforePost and the transport (the client's fetch) still apply.
+        expect(beforePost).toHaveBeenCalledTimes(1);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        const body = lastBody();
+        expect(field(body, 'appKey')).toBe('old-key');
+        expect(field(body, 'user')).toBe('Old User');
+        expect(field(body, 'email')).toBe('old@bugsplat.com');
+        expect(JSON.parse(field(body, 'attributes'))).toMatchObject({
+            plan: 'old',
             'bugsplat.postedFrom': 'next-launch',
             'bugsplat.stackStatus': 'timeout',
         });
     });
 
+    it('uses the saved version when the app was updated between launches', async () => {
+        const { client, lastBody } = createTestClient({ version: '2.0.0' });
+        const path = pendingFile(hang(savedSession({ version: '1.0.0' })));
+        await postPendingHang(client, path, 'next-launch', client.logger);
+        expect(field(lastBody(), 'appVersion')).toBe('1.0.0');
+        expect(field(lastBody(), 'appName')).toBe('app');
+    });
+
+    it('posts to the saved database and application even when the app now uses others', async () => {
+        const { client, lastBody, lastUrl } = createTestClient({
+            database: 'newdb',
+            application: 'new-app',
+        });
+        const path = pendingFile(
+            hang(savedSession({ database: 'olddb', application: 'old-app', version: '0.9.0' })),
+        );
+        expect(await postPendingHang(client, path, 'next-launch', client.logger)).toBe(1);
+        expect(field(lastBody(), 'database')).toBe('olddb');
+        expect(field(lastBody(), 'appName')).toBe('old-app');
+        expect(field(lastBody(), 'appVersion')).toBe('0.9.0');
+        if (!process.env.BUGSPLAT_CRASH_POST_URL) {
+            expect(lastUrl()).toContain('olddb.bugsplat.com');
+        }
+    });
+
+    it('never deletes a newer report the watchdog writes while one is being posted', async () => {
+        let path = '';
+        const { client } = createTestClient({
+            beforePost: (report) => {
+                writeFileSync(path, hang(savedSession({ version: 'newer' })));
+                return report;
+            },
+        });
+        path = pendingFile(hang());
+        expect(await postPendingHang(client, path, 'pending', client.logger)).toBe(1);
+        expect(parsePendingHang(readFileSync(path, 'utf8'))?.session.version).toBe('newer');
+    });
+
+    it('at the next launch, also posts a report a killed run had claimed but not finished', async () => {
+        const { client, fetchSpy } = createTestClient();
+        const path = pendingFile(hang());
+        const inFlight = path.replace(/\.json$/, '.99-1-1.claimed.json');
+        writeFileSync(inFlight, hang());
+        expect(await postPendingHang(client, path, 'next-launch', client.logger)).toBe(2);
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        expect(readdirSync(dirname(path))).toEqual([]);
+    });
+
     it('does nothing without a file, and drops an unreadable one with a warning', async () => {
         const { client, fetchSpy, logger } = createTestClient();
-        expect(await postPendingHang(client, pendingFile(), 'next-launch', client.logger)).toBe(
-            false,
-        );
-        expect(await postPendingHang(client, '', 'next-launch', client.logger)).toBe(false);
+        expect(await postPendingHang(client, pendingFile(), 'next-launch', client.logger)).toBe(0);
+        expect(await postPendingHang(client, '', 'next-launch', client.logger)).toBe(0);
         const broken = pendingFile('{"format":1}');
-        expect(await postPendingHang(client, broken, 'next-launch', client.logger)).toBe(false);
-        expect(existsSync(broken)).toBe(false);
+        expect(await postPendingHang(client, broken, 'next-launch', client.logger)).toBe(0);
+        expect(readdirSync(dirname(broken))).toEqual([]);
         expect(fetchSpy).not.toHaveBeenCalled();
         expect(logger.warn).toHaveBeenCalledWith(
             '[bugsplat]',

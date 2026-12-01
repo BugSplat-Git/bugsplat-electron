@@ -179,7 +179,15 @@ async function handleStall(stall: StallInfo): Promise<void> {
 function writePendingHang(report: MainHangReport): void {
     const temporary = `${config.pendingPath}.${process.pid}.tmp`;
     mkdirSync(dirname(config.pendingPath), { recursive: true });
-    writeFileSync(temporary, serializePendingHang(report));
+    writeFileSync(
+        temporary,
+        serializePendingHang(report, {
+            database: config.database,
+            application: config.application,
+            version: config.version,
+            identity,
+        }),
+    );
     renameSync(temporary, config.pendingPath);
 }
 

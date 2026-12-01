@@ -256,31 +256,65 @@ export function chooseDelivery(
     return workerMayPost ? 'watchdog' : 'pending';
 }
 
-/** Contents of the pending-report file. */
-export function serializePendingHang(report: MainHangReport): string {
-    return JSON.stringify({ format: 1, report });
+/** The session a pending report came from: it is posted under these values, not the next run's. */
+export interface HangSession {
+    database: string;
+    application: string;
+    version: string;
+    identity: IdentitySnapshot;
 }
 
+export interface PendingHang {
+    report: MainHangReport;
+    session: HangSession;
+}
+
+/** Contents of the pending-report file. */
+export function serializePendingHang(report: MainHangReport, session: HangSession): string {
+    return JSON.stringify({ format: 1, report, session });
+}
+
+const isString = (value: unknown): value is string => typeof value === 'string';
+
 /** Parse the pending-report file; `null` when it is not one. */
-export function parsePendingHang(text: string): MainHangReport | null {
+export function parsePendingHang(text: string): PendingHang | null {
     try {
-        const parsed = JSON.parse(text) as { format?: unknown; report?: Partial<MainHangReport> };
-        const report = parsed?.report;
+        const parsed = JSON.parse(text) as {
+            format?: unknown;
+            report?: Partial<MainHangReport>;
+            session?: Partial<HangSession>;
+        };
+        const { report, session } = parsed ?? {};
         if (
             parsed?.format !== 1 ||
             !report ||
-            typeof report.message !== 'string' ||
-            typeof report.stack !== 'string' ||
+            !isString(report.message) ||
+            !isString(report.stack) ||
             typeof report.stallMs !== 'number' ||
-            typeof report.stackStatus !== 'string'
+            !isString(report.stackStatus) ||
+            !session ||
+            !isString(session.database) ||
+            !session.database ||
+            !isString(session.application) ||
+            !isString(session.version) ||
+            typeof session.identity !== 'object' ||
+            session.identity === null
         ) {
             return null;
         }
         return {
-            message: report.message,
-            stack: report.stack,
-            stallMs: report.stallMs,
-            stackStatus: report.stackStatus,
+            report: {
+                message: report.message,
+                stack: report.stack,
+                stallMs: report.stallMs,
+                stackStatus: report.stackStatus,
+            },
+            session: {
+                database: session.database,
+                application: session.application,
+                version: session.version,
+                identity: session.identity,
+            },
         };
     } catch {
         return null;
