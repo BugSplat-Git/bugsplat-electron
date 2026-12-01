@@ -53,6 +53,7 @@ export function defaultSteps(): InitStep[] {
                     ...defaultTrackerDeps(),
                     isVisible: (contents) => BrowserWindow.fromWebContents(contents)?.isVisible(),
                     now: () => Date.now(),
+                    isMasBuild: () => process.mas === true,
                 });
                 if (options.unresponsive.injectDocumentPolicyHeader) {
                     installDocumentPolicyInjection(logger);

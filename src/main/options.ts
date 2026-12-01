@@ -113,6 +113,12 @@ export interface UnresponsiveOptions {
     injectDocumentPolicyHeader?: boolean;
     /** Post a report even when no JS stack could be collected. Default `true`. */
     reportWithoutStack?: boolean;
+    /**
+     * When no JS stack could be collected (the renderer is stuck in native code), end the hung
+     * renderer with `webContents.forcefullyCrashRenderer()` so Crashpad writes a minidump of it.
+     * The page goes away, as with Chromium's "Exit page". Default `false`.
+     */
+    crashRendererWithoutStack?: boolean;
 }
 
 export type FetchLike = typeof globalThis.fetch;
@@ -265,6 +271,8 @@ export function resolveOptions(
                   injectDocumentPolicyHeader:
                       options.unresponsive?.injectDocumentPolicyHeader ?? false,
                   reportWithoutStack: options.unresponsive?.reportWithoutStack ?? true,
+                  crashRendererWithoutStack:
+                      options.unresponsive?.crashRendererWithoutStack ?? false,
               };
     return {
         database: (options.database ?? '').trim(),

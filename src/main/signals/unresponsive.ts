@@ -86,6 +86,8 @@ export function buildHangError(
 export interface UnresponsiveDeps extends WebContentsTrackerDeps {
     isVisible: (contents: WebContents) => boolean | undefined;
     now: () => number;
+    /** Mac App Store builds can't write a dump of another process. */
+    isMasBuild: () => boolean;
 }
 
 const defaultDeps = (): UnresponsiveDeps => ({
@@ -93,6 +95,7 @@ const defaultDeps = (): UnresponsiveDeps => ({
     existing: () => [],
     isVisible: (contents) => BrowserWindow.fromWebContents(contents)?.isVisible(),
     now: () => Date.now(),
+    isMasBuild: () => process.mas === true,
 });
 
 /** Report renderer hangs (`unresponsive`), with the JS call stack when Electron can collect it. */
@@ -124,26 +127,47 @@ export function installUnresponsive(
                         'hang call stacks are unavailable: the page was not served with "Document-Policy: include-js-call-stacks-in-crash-reports" (use withJsCallStackPolicy() in your protocol.handle() responses; file:// pages cannot opt in)',
                     );
                 }
-                if (collected.status !== 'collected' && !options.reportWithoutStack) {
-                    return;
+                if (collected.status === 'collected' || options.reportWithoutStack) {
+                    const context = describeWebContents(contents, deps.isVisible);
+                    const target =
+                        context['bugsplat.title'] || context['bugsplat.url'] || 'renderer';
+                    state.lastReportAt = deps.now();
+                    await client.report({
+                        kind: 'crash',
+                        origin: 'unresponsive',
+                        error: buildHangError(`Renderer unresponsive: ${target}`, collected),
+                        contextAttributes: {
+                            'bugsplat.processType': 'renderer',
+                            'bugsplat.reason': 'unresponsive',
+                            'bugsplat.stackStatus': collected.status,
+                            ...context,
+                        },
+                    });
                 }
-                const context = describeWebContents(contents, deps.isVisible);
-                const target = context['bugsplat.title'] || context['bugsplat.url'] || 'renderer';
-                state.lastReportAt = deps.now();
-                await client.report({
-                    kind: 'crash',
-                    origin: 'unresponsive',
-                    error: buildHangError(`Renderer unresponsive: ${target}`, collected),
-                    contextAttributes: {
-                        'bugsplat.processType': 'renderer',
-                        'bugsplat.reason': 'unresponsive',
-                        'bugsplat.stackStatus': collected.status,
-                        ...context,
-                    },
-                });
+                if (collected.status !== 'collected' && options.crashRendererWithoutStack) {
+                    crashHungRenderer();
+                }
             } catch (error) {
                 logger.error('unresponsive handler failed', error);
             }
+        };
+        // No JS ran, so only a native dump shows where the renderer is stuck. Electron writes one
+        // on macOS and Windows before ending the renderer; on Linux it makes the renderer crash on
+        // its IO thread instead.
+        const crashHungRenderer = (): void => {
+            if (deps.isMasBuild()) {
+                once.warnOnce(
+                    'crash-renderer-mas',
+                    'unresponsive.crashRendererWithoutStack: Mac App Store builds cannot write a dump of a hung renderer, so it was left running',
+                );
+                return;
+            }
+            // `responsive` fired while the stack was collected or the report was posted.
+            if (!state.hanging || contents.isDestroyed()) {
+                return;
+            }
+            logger.warn('ending a renderer that is hung outside JavaScript to capture a minidump');
+            contents.forcefullyCrashRenderer();
         };
         const onResponsive = (): void => {
             state.hanging = false;

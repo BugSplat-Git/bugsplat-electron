@@ -80,10 +80,19 @@ function fakeContents(stack: () => Promise<string | void>) {
         getTitle: () => 'Page',
         getType: () => 'window',
         mainFrame: { collectJavaScriptCallStack: stack },
+        isDestroyed: () => false,
+        forcefullyCrashRenderer: vi.fn(),
     });
 }
 
-function setup(overrides = {}, contents = fakeContents(async () => 'at hot (x.js:1:1)')) {
+/** A renderer stuck outside JavaScript: Electron's stack collection never settles. */
+const hungInNativeCode = () => fakeContents(() => new Promise<string>(() => undefined));
+
+function setup(
+    overrides = {},
+    contents = fakeContents(async () => 'at hot (x.js:1:1)'),
+    isMasBuild = false,
+) {
     const test = createTestClient();
     const report = vi
         .spyOn(test.client, 'report')
@@ -98,6 +107,7 @@ function setup(overrides = {}, contents = fakeContents(async () => 'at hot (x.js
             enableFeature: true,
             injectDocumentPolicyHeader: false,
             reportWithoutStack: true,
+            crashRendererWithoutStack: false,
             ...overrides,
         },
         test.client.logger,
@@ -106,6 +116,7 @@ function setup(overrides = {}, contents = fakeContents(async () => 'at hot (x.js
             existing: () => [contents as never],
             isVisible: () => true,
             now: () => now,
+            isMasBuild: () => isMasBuild,
         },
     );
     return { ...test, report, app, contents, advance: (ms: number) => (now += ms) };
@@ -184,5 +195,72 @@ describe('installUnresponsive', () => {
         expect(noCollect.report.mock.calls[0][0].contextAttributes?.['bugsplat.stackStatus']).toBe(
             'unavailable',
         );
+    });
+
+    describe('crashRendererWithoutStack', () => {
+        it('reports the hang, then ends a renderer stuck outside JavaScript', async () => {
+            const { contents, report } = setup(
+                { crashRendererWithoutStack: true },
+                hungInNativeCode(),
+            );
+            contents.emit('unresponsive');
+            await flush();
+            expect(report.mock.calls[0][0].contextAttributes?.['bugsplat.stackStatus']).toBe(
+                'timeout',
+            );
+            expect(contents.forcefullyCrashRenderer).toHaveBeenCalledTimes(1);
+            expect(report.mock.invocationCallOrder[0]).toBeLessThan(
+                contents.forcefullyCrashRenderer.mock.invocationCallOrder[0],
+            );
+        });
+
+        it('still ends the renderer when hangs without a stack are not reported', async () => {
+            const { contents, report } = setup(
+                { crashRendererWithoutStack: true, reportWithoutStack: false },
+                hungInNativeCode(),
+            );
+            contents.emit('unresponsive');
+            await flush();
+            expect(report).not.toHaveBeenCalled();
+            expect(contents.forcefullyCrashRenderer).toHaveBeenCalledTimes(1);
+        });
+
+        it('leaves the renderer running when its JS stack was collected', async () => {
+            const { contents, report } = setup({ crashRendererWithoutStack: true });
+            contents.emit('unresponsive');
+            await flush();
+            expect(report).toHaveBeenCalledTimes(1);
+            expect(contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
+        });
+
+        it('is off by default', async () => {
+            const { contents } = setup({}, hungInNativeCode());
+            contents.emit('unresponsive');
+            await flush();
+            expect(contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
+        });
+
+        it('leaves a renderer that recovered while the stack was collected', async () => {
+            const { contents } = setup({ crashRendererWithoutStack: true }, hungInNativeCode());
+            contents.emit('unresponsive');
+            contents.emit('responsive');
+            await flush();
+            expect(contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
+        });
+
+        it('leaves the renderer running in Mac App Store builds, which cannot write the dump', async () => {
+            const { contents, logger } = setup(
+                { crashRendererWithoutStack: true },
+                hungInNativeCode(),
+                true,
+            );
+            contents.emit('unresponsive');
+            await flush();
+            expect(contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
+            expect(logger.warn).toHaveBeenCalledWith(
+                '[bugsplat]',
+                expect.stringContaining('Mac App Store'),
+            );
+        });
     });
 });

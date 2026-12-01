@@ -123,7 +123,7 @@ That's it. Throw an error in either process, or call `process.crash()`, and the 
 
 `main`: `captureUncaughtExceptions` (`true`), `captureUnhandledRejections` (`true`), `exitOnUncaughtException` (`false`), `exitOnUnhandledRejection` (`false`), `exitTimeoutMs` (`5000`). Note that installing these handlers replaces Electron's "A JavaScript error occurred in the main process" dialog; set `exitOnUncaughtException: true` if you prefer to quit after reporting.
 
-`unresponsive`: `collectStack` (`true`), `stackTimeoutMs` (`3000`), `enableFeature` (`true`, adds `DocumentPolicyIncludeJSCallStacksInCrashReports` to `--enable-features`), `injectDocumentPolicyHeader` (`false`), `reportWithoutStack` (`true`).
+`unresponsive`: `collectStack` (`true`), `stackTimeoutMs` (`3000`), `enableFeature` (`true`, adds `DocumentPolicyIncludeJSCallStacksInCrashReports` to `--enable-features`), `injectDocumentPolicyHeader` (`false`), `reportWithoutStack` (`true`), `crashRendererWithoutStack` (`false`, see [Hangs outside JavaScript](#hangs-outside-javascript)).
 
 The client returned by `init()` (also available through `getClient()`):
 
@@ -155,6 +155,16 @@ The renderer client (`init()` / `getClient()` from `@bugsplat/electron/renderer`
 
 **About mixed-mode stacks.** A native crash report contains native frames from the minidump; JavaScript frames come from the OOM and hang mechanisms above or from JavaScript reports. Electron does not provide a single interleaved native+JavaScript stack, so a crash inside a native addon shows the native stack only. If you need the JS side of a native crash, add context with `setAttribute()` before calling into native code.
 
+### Hangs outside JavaScript
+
+A renderer can hang while no JavaScript is running, for example in a blocking native call or a deadlock. Electron then can't collect a JavaScript stack, so the hang report has no frames (`bugsplat.stackStatus` is `timeout`). Set `unresponsive: { crashRendererWithoutStack: true }` to capture a native stack instead: after posting the hang report, the SDK ends the renderer with `webContents.forcefullyCrashRenderer()`.
+
+- On macOS and Windows, Electron first has Crashpad write a minidump of the hung renderer. Its main thread shows where the renderer is stuck. On macOS, Crashpad uploads that minidump the next time the app starts.
+- On Linux, Electron makes the renderer crash on its IO thread instead, so the minidump's crashing thread is the IO thread and the hung main thread appears beside it.
+- Mac App Store builds can't write the minidump, so the SDK leaves the renderer running there.
+
+The page goes away, as with Chromium's "Exit page" button, which is why this is off by default. Renderers whose JavaScript stack was collected are never ended.
+
 `crashed` and `oom` renderer exits already produce a minidump, so they don't create a second JavaScript report by default; `processGone: { renderer: 'all' }` changes that. `killed`, `memory-eviction` and `clean-exit` are never reported unless listed explicitly.
 
 ## Identity and attributes
@@ -169,7 +179,7 @@ Crashpad limits crash key names to 39 bytes and values to 20,320 bytes; longer n
 
 Known limitation: Electron 35 on Linux was observed to omit identity crash keys set from the main process at startup from its native reports (keys added later, e.g. from a renderer, do arrive). Electron 42 and later is verified on all platforms.
 
-Utility processes forked with `utilityProcess.fork()` receive `native.globalExtra` (which cannot change after startup) but not the mutable identity; call `process.crashReporter.addExtraParameter()` inside the utility process if you need it there.
+Known limitation: native crashes in processes started with `utilityProcess.fork()` carry no app key, user, email, description or attributes. Electron gives utility processes no API for crash keys, so their minidumps carry only the values passed to `crashReporter.start()` as `native.globalExtra`. The SDK doesn't put identity in `globalExtra`: Electron fixes those values when the crash reporter starts, and they override the identity the SDK sets later in the main and renderer processes. Reports from utility processes still arrive with the application and version.
 
 ## Renderer setup
 
@@ -226,9 +236,8 @@ Each button triggers one scenario: JS errors in main and renderer, manual posts 
 - **No native report**: `init()` must run before `app.whenReady()`; check `getClient().nativeStarted` and `crashReporter.getLastCrashReport()`. On Linux, Electron's `chrome-sandbox` must be setuid root when the user namespace sandbox is unavailable.
 - **No renderer reports / `window.__bugsplat` is undefined**: the preload wasn't injected. See [Renderer setup](#renderer-setup) (bundled package, custom `preload.path`) and make sure `init()` ran before the window was created.
 - **No hang report for a hidden window**: Chromium only runs its hung-renderer monitor for visible widgets, so a renderer that hangs while its window is hidden, minimized or fully occluded is not reported until it becomes visible again.
-- **Hang reports say `unresponsive.not-opted-in`**: the page lacks the `Document-Policy` header (see above). `unresponsive.timeout` means the renderer wasn't running JavaScript when it hung; `unresponsive.unsupported` means Electron < 33.3.
+- **Hang reports say `unresponsive.not-opted-in`**: the page lacks the `Document-Policy` header (see above). `unresponsive.timeout` means the renderer wasn't running JavaScript when it hung, so the report has no frames; see [Hangs outside JavaScript](#hangs-outside-javascript). `unresponsive.unsupported` means Electron < 33.3.
 - **OOM reports without a stack or reading `(stack pending)`**: upgrade to Electron 42.10.1 or later.
-- **Wrong application key on native reports**: BugSplat's Electron endpoint currently ignores the `key` crash key (a server fix is in progress); JavaScript reports carry it correctly.
 - **TypeScript can't find `@bugsplat/electron/renderer`**: the package ships `typesVersions` for `moduleResolution: node`; make sure you are on TypeScript 4.7+ or use `moduleResolution: bundler`/`node16`.
 - **Two reports for one renderer crash**: you enabled `processGone: { renderer: 'all' }`; the default reports only exits without a minidump.
 
