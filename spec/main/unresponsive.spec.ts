@@ -236,6 +236,18 @@ describe('installUnresponsive', () => {
             expect(contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
         });
 
+        it('handles the next hang when the previous one recovered before its stack timed out', async () => {
+            const { contents } = setup({ endHungRenderers: true }, hungInNativeCode());
+            contents.emit('unresponsive');
+            contents.emit('responsive');
+            await flush();
+            expect(contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
+            // No minidump was written, so no one-per-minute limit applies to the next hang.
+            contents.emit('unresponsive');
+            await flush();
+            expect(contents.forcefullyCrashRenderer).toHaveBeenCalledTimes(1);
+        });
+
         it('handles the next hang after ending a renderer', async () => {
             const { contents, report, advance } = setup(
                 { endHungRenderers: true },

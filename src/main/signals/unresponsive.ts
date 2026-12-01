@@ -158,7 +158,6 @@ export function installUnresponsive(
                 // call stacks (every loadFile() page among them) may well be hung in JavaScript,
                 // and a dump of that shows V8's internals, not the hang.
                 if (collected.status === 'timeout' && options.endHungRenderers) {
-                    state.lastReportAt = deps.now();
                     crashHungRenderer(generation);
                 }
             } catch (error) {
@@ -189,6 +188,9 @@ export function installUnresponsive(
                 return;
             }
             logger.warn('ending a renderer that is hung outside JavaScript to capture a minidump');
+            // Only an ended renderer counts toward the one-per-minute limit: a declined attempt
+            // produced no minidump, so the next hang must still be handled.
+            state.lastReportAt = deps.now();
             contents.forcefullyCrashRenderer();
         };
         // A hang also ends when its renderer goes away, whether the SDK ended it or it crashed.
