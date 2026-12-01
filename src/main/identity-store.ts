@@ -81,7 +81,7 @@ export class IdentityStore {
                     continue;
                 }
                 if (
-                    !(key in attributes) &&
+                    !Object.hasOwn(attributes, key) &&
                     Object.keys(attributes).length >= LIMITS.maxIdentityAttributes
                 ) {
                     this.once.warnOnce(

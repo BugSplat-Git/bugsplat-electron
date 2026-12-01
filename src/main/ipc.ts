@@ -304,7 +304,16 @@ export function installIpc(
     deps: IpcDeps = defaultDeps(),
 ): () => void {
     const options = client.resolvedOptions;
-    const trust = options.trustSender ?? trustTopLevelFrames;
+    const trustSender = options.trustSender ?? trustTopLevelFrames;
+    // A trustSender that throws trusts nobody.
+    const trust = (event: IpcMainEvent | IpcMainInvokeEvent): boolean => {
+        try {
+            return trustSender(event) === true;
+        } catch (error) {
+            logger.warn('trustSender threw; the sender was not trusted', error);
+            return false;
+        }
+    };
     const limiter = new KeyedRateLimiter(5, 1);
     const updateLimiter = new KeyedRateLimiter(20, 5);
     const once = new OnceLogger(logger);
@@ -325,8 +334,20 @@ export function installIpc(
         return id;
     };
     const config = buildBridgeConfig(options, client.sdkVersion);
-    // webContents whose latest page passed `trust` when it said hello.
+    // webContents whose current main-frame document passed `trust` when it said hello. A
+    // navigation to another document revokes it until that document says hello and passes.
     const trustedContents = new WeakSet<WebContents>();
+    const watchedContents = new WeakSet<WebContents>();
+    const trustUntilNavigation = (contents: WebContents): void => {
+        trustedContents.add(contents);
+        if (watchedContents.has(contents)) {
+            return;
+        }
+        watchedContents.add(contents);
+        // `did-navigate` fires for main-frame, cross-document commits only. A same-document
+        // navigation (pushState, a fragment) keeps the document and its origin.
+        safe(() => contents.on('did-navigate', () => trustedContents.delete(contents)));
+    };
 
     const onHello = (event: IpcMainEvent, request: unknown): void => {
         try {
@@ -340,11 +361,14 @@ export function installIpc(
                 );
             }
             // The identity goes only to pages the app trusts; others get none, and no updates.
+            // Only the main frame decides for its window: all frames share one webContents.
             const trusted = trust(event);
-            if (trusted) {
-                trustedContents.add(event.sender);
-            } else {
-                trustedContents.delete(event.sender);
+            if (safe(() => event.senderFrame?.parent) === null) {
+                if (trusted) {
+                    trustUntilNavigation(event.sender);
+                } else {
+                    trustedContents.delete(event.sender);
+                }
             }
             const response: HelloResponse = {
                 protocolVersion: PROTOCOL_VERSION,

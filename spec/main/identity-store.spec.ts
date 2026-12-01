@@ -88,6 +88,8 @@ describe('IdentityStore', () => {
         store.apply({ attributes: { k0: 'changed', k299: 'new' } });
         expect(store.get().attributes.k0).toBe('changed');
         expect(store.get().attributes.k299).toBeUndefined();
+        store.apply({ attributes: { constructor: 'v', toString: 'v', hasOwnProperty: 'v' } });
+        expect(Object.keys(store.get().attributes)).toHaveLength(256);
         store.apply({ attributes: { k1: null } });
         store.apply({ attributes: { k299: 'fits now' } });
         expect(store.get().attributes.k299).toBe('fits now');

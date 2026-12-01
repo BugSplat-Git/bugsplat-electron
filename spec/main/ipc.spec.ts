@@ -224,6 +224,76 @@ describe('installIpc', () => {
         expect(window.send).toHaveBeenCalledTimes(1);
     });
 
+    function trackedWindow() {
+        const listeners = new Map<string, () => void>();
+        return {
+            isDestroyed: () => false,
+            send: vi.fn(),
+            getType: () => 'window',
+            getURL: () => 'app://index.html',
+            on: vi.fn((name: string, listener: () => void) => listeners.set(name, listener)),
+            emit: (name: string) => listeners.get(name)?.(),
+        };
+    }
+
+    it("revokes a window's trust when it navigates, until the new page says hello", async () => {
+        const { handlers, listeners, event, contents } = setup();
+        const window = trackedWindow();
+        contents.push(window);
+        const hello = () =>
+            listeners.get(CHANNELS.hello)!(event({ sender: window }), {
+                protocolVersion: PROTOCOL_VERSION,
+            });
+        hello();
+        await handlers.get(CHANNELS.update)!(event(), { email: 'a@x.y' });
+        expect(window.send).toHaveBeenCalledTimes(1);
+
+        // The new document never initializes the SDK, so it never says hello.
+        window.emit('did-navigate');
+        await handlers.get(CHANNELS.update)!(event(), { email: 'b@x.y' });
+        expect(window.send).toHaveBeenCalledTimes(1);
+
+        hello();
+        await handlers.get(CHANNELS.update)!(event(), { email: 'c@x.y' });
+        expect(window.send).toHaveBeenCalledTimes(2);
+        expect(window.on).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets only the main frame decide whether its window is trusted', async () => {
+        const { handlers, listeners, event, contents } = setup();
+        const window = trackedWindow();
+        contents.push(window);
+        listeners.get(CHANNELS.hello)!(event({ sender: window }), {
+            protocolVersion: PROTOCOL_VERSION,
+        });
+        const iframeHello = event({ sender: window, senderFrame: { parent: {} } });
+        listeners.get(CHANNELS.hello)!(iframeHello, { protocolVersion: PROTOCOL_VERSION });
+        expect((iframeHello.returnValue as HelloResponse).identity).toEqual(emptyIdentity());
+
+        await handlers.get(CHANNELS.update)!(event(), { email: 'a@x.y' });
+        expect(window.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('trusts nobody when trustSender throws', async () => {
+        const { handlers, event, store, logger } = setup({
+            email: 'e@x.y',
+            trustSender: () => {
+                throw new Error('bad policy');
+            },
+        });
+        await handlers.get(CHANNELS.update)!(event(), { email: 'x@x.y' });
+        expect(store.get().email).toBe('e@x.y');
+        expect(await handlers.get(CHANNELS.post)!(event(), validRequest())).toEqual({
+            error: 'untrusted sender',
+            response: null,
+        });
+        expect(logger.warn).toHaveBeenCalledWith(
+            '[bugsplat]',
+            expect.stringContaining('trustSender threw'),
+            expect.any(Error),
+        );
+    });
+
     it('rate-limits identity updates per window and truncates attribute names', async () => {
         const { handlers, event, store, logger } = setup();
         for (let i = 0; i < 30; i++) {
