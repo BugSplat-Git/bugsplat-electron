@@ -302,6 +302,46 @@ describe('installUnresponsive', () => {
             expect(contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
         });
 
+        it('leaves a reloaded renderer alone when the hung one went away while its report was posted', async () => {
+            const { contents, report } = setup(
+                { crashRendererWithoutStack: true },
+                hungInNativeCode(),
+            );
+            let finishReport: () => void = () => undefined;
+            report.mockImplementationOnce(
+                () =>
+                    new Promise((resolve) => {
+                        finishReport = () =>
+                            resolve({ error: null, response: null, original: '' } as never);
+                    }),
+            );
+            contents.emit('unresponsive');
+            await flush();
+            expect(report).toHaveBeenCalledTimes(1);
+            // The renderer crashed and the app reloaded the page: no `responsive` event.
+            contents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 11 });
+            finishReport();
+            await flush();
+            expect(contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
+        });
+
+        it('handles the next hang after ending a renderer', async () => {
+            const { contents, report, advance } = setup(
+                { crashRendererWithoutStack: true },
+                hungInNativeCode(),
+            );
+            contents.emit('unresponsive');
+            await flush();
+            expect(contents.forcefullyCrashRenderer).toHaveBeenCalledTimes(1);
+            contents.emit('render-process-gone', {}, { reason: 'killed', exitCode: 2 });
+            // The page is reloaded and hangs again, past the one-report-per-minute limit.
+            advance(61_000);
+            contents.emit('unresponsive');
+            await flush();
+            expect(report).toHaveBeenCalledTimes(2);
+            expect(contents.forcefullyCrashRenderer).toHaveBeenCalledTimes(2);
+        });
+
         it('leaves the renderer running when native crash reporting is not running', async () => {
             const { contents, logger } = setup(
                 { crashRendererWithoutStack: true },

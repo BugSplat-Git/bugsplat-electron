@@ -180,12 +180,15 @@ export function installUnresponsive(
             logger.warn('ending a renderer that is hung outside JavaScript to capture a minidump');
             contents.forcefullyCrashRenderer();
         };
-        const onResponsive = (): void => {
+        // A hang also ends when its renderer goes away, whether the SDK ended it or it crashed.
+        // A reload then gets a new renderer in the same webContents without a `responsive` event.
+        const endHang = (): void => {
             state.hanging = false;
             state.generation += 1;
         };
         contents.on('unresponsive', () => void onUnresponsive());
-        contents.on('responsive', onResponsive);
+        contents.on('responsive', endHang);
+        contents.on('render-process-gone', endHang);
     };
 
     return trackWebContents(track, deps);
