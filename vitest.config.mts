@@ -5,6 +5,9 @@ export default defineConfig({
     resolve: {
         alias: {
             electron: fileURLToPath(new URL('./__mocks__/electron.ts', import.meta.url)),
+            'virtual:main-watchdog-worker': fileURLToPath(
+                new URL('./spec/helpers/watchdog-worker-stub.ts', import.meta.url),
+            ),
         },
     },
     define: {

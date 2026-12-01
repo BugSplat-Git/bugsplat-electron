@@ -6,6 +6,7 @@ import { registerPreloadEverywhere } from './preload-registrar';
 import { installPreloadErrorCapture } from './signals/preload-error';
 import { installProcessGone } from './signals/process-gone';
 import { defaultTrackerDeps } from './signals/track-web-contents';
+import { installMainUnresponsive } from './signals/main-unresponsive';
 import { installDocumentPolicyInjection, installUnresponsive } from './signals/unresponsive';
 
 /** Setup steps run by `init()` after the native reporter and main-process handlers. */
@@ -56,6 +57,15 @@ export function defaultSteps(): InitStep[] {
                 });
                 if (options.unresponsive.injectDocumentPolicyHeader) {
                     installDocumentPolicyInjection(logger);
+                }
+            },
+        },
+
+        {
+            name: 'main-process hang reports',
+            run: ({ client, options, logger }) => {
+                if (options.mainUnresponsive !== false) {
+                    installMainUnresponsive(client, options.mainUnresponsive, logger);
                 }
             },
         },

@@ -20,6 +20,22 @@ describe.skipIf(!existsSync(dist))('dist shape', () => {
         expect(iife).toContain('post/js/');
     });
 
+    it('embeds a self-contained main-process watchdog worker in both main builds', () => {
+        for (const name of ['main.js', 'main.mjs']) {
+            const line = read(name)
+                .split('\n')
+                .find((l) => l.startsWith('var virtual_main_watchdog_worker_default ='));
+            expect(line, name).toBeDefined();
+            // The value is a string literal emitted by esbuild; evaluate just that literal.
+            const literal = line!.slice(line!.indexOf('=') + 1).trim();
+            const source = new Function(`return ${literal}`)() as string;
+            const requires = [...source.matchAll(/require\((['"])([^'"]+)\1\)/g)].map((m) => m[2]);
+            expect(new Set(requires)).toEqual(new Set(['node:inspector', 'node:worker_threads']));
+            expect(source).toContain('connectToMainThread');
+            expect(source).toContain('post/js/');
+        }
+    });
+
     it('keeps main free of DOM globals and exports init', () => {
         const main = read('main.js');
         expect(main).not.toMatch(/\bwindow\./);

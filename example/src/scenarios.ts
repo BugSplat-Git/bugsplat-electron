@@ -6,7 +6,13 @@ import { app, utilityProcess, type BrowserWindow } from 'electron';
 import { existsSync } from 'node:fs';
 import * as path from 'node:path';
 import type { BugSplatElectron } from '@bugsplat/electron';
-import { loadUserSettings, uncaughtException, unhandledRejection } from './crasher';
+import {
+    loadUserSettings,
+    spinMainThread,
+    uncaughtException,
+    unhandledRejection,
+    waitOnChildProcess,
+} from './crasher';
 
 export const MAIN_SCENARIOS = [
     'main-throw',
@@ -16,6 +22,8 @@ export const MAIN_SCENARIOS = [
     'main-crash',
     'utility-crash',
     'addon-crash',
+    'main-hang',
+    'main-hang-native',
 ] as const;
 
 export const RENDERER_SCENARIOS = [
@@ -96,6 +104,14 @@ export async function runScenario(name: ScenarioName, ctx: ScenarioContext): Pro
             setTimeout(() => addon.add(1, 2), 10);
             return 'crashing inside the native addon';
         }
+        case 'main-hang':
+            // Longer than the 5 s threshold: the watchdog reports while main is still stuck.
+            setTimeout(() => spinMainThread(10_000), 10);
+            return 'spinning the main process for 10s';
+        case 'main-hang-native':
+            // Blocked outside JavaScript: the stack is read when main runs JavaScript again.
+            setTimeout(() => waitOnChildProcess(8_000), 10);
+            return 'blocking the main process in a synchronous child process for 8s';
         default: {
             if (!ctx.window || ctx.window.isDestroyed()) {
                 return 'no window to run the renderer scenario in';

@@ -17,6 +17,7 @@ export type {
     RendererCaptureOptions,
     ProcessGoneOptions,
     UnresponsiveOptions,
+    MainUnresponsiveOptions,
     GoneReason,
     TransportOption,
     PendingReport,

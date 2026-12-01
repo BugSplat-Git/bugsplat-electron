@@ -114,6 +114,7 @@ That's it. Throw an error in either process, or call `process.crash()`, and the 
 | `renderer`            | `RendererCaptureOptions`       | capture everything    | Defaults pushed to every renderer (`captureErrors`, `captureUnhandledRejections`, `includeUrl`).                                                                        |
 | `processGone`         | `ProcessGoneOptions`           | minidump-less reasons | Companion JS reports for `render-process-gone` / `child-process-gone` (see [How it works](#how-it-works)).                                                              |
 | `unresponsive`        | `false \| UnresponsiveOptions` | see below             | Renderer hang reports.                                                                                                                                                  |
+| `mainUnresponsive`    | `MainUnresponsiveOptions`      | see below             | Main-process hang reports (see [Main-process hangs](#main-process-hangs)). `false` disables them.                                                                       |
 | `transport`           | `'node' \| 'net' \| fetch`     | `'node'`              | `'net'` sends JS reports through Electron's network stack from an in-memory session (system proxy, PAC and enterprise certificates; your app's cookies are never sent). |
 | `beforePost`          | `(report) => report \| null`   |                       | Inspect, modify or drop (`null`) every report before it is sent.                                                                                                        |
 | `trustSender`         | `(event) => boolean`           | top-level frames only | Which renderer frames may post reports or change identity.                                                                                                              |
@@ -124,6 +125,8 @@ That's it. Throw an error in either process, or call `process.crash()`, and the 
 `main`: `captureUncaughtExceptions` (`true`), `captureUnhandledRejections` (`true`), `exitOnUncaughtException` (`false`), `exitOnUnhandledRejection` (`false`), `exitTimeoutMs` (`5000`). Note that installing these handlers replaces Electron's "A JavaScript error occurred in the main process" dialog; set `exitOnUncaughtException: true` if you prefer to quit after reporting.
 
 `unresponsive`: `collectStack` (`true`), `stackTimeoutMs` (`3000`), `enableFeature` (`true`, adds `DocumentPolicyIncludeJSCallStacksInCrashReports` to `--enable-features`), `injectDocumentPolicyHeader` (`false`), `reportWithoutStack` (`true`).
+
+`mainUnresponsive`: `thresholdMs` (`5000`), `reportWithoutStack` (`false`), `stackTimeoutMs` (`3000`, how long to wait for a stack before posting without one when `reportWithoutStack` is on).
 
 The client returned by `init()` (also available through `getClient()`):
 
@@ -149,6 +152,7 @@ The renderer client (`init()` / `getClient()` from `@bugsplat/electron/renderer`
 | Renderer hang                                                                                          | `webContents` `unresponsive` + `WebFrameMain.collectJavaScriptCallStack()` | `RendererUnresponsive` report grouped by the hung JS frame         |
 | Renderer out of memory                                                                                 | Electron ≥ 42.10.1 writes `electron.v8-oom.*` crash keys                   | Minidump with `electron.v8-oom.stack`, heap statistics, location   |
 | Renderer/child process gone without a minidump (`abnormal-exit`, `launch-failed`, `integrity-failure`) | `app` `render-process-gone` / `child-process-gone`                         | `RenderProcessGone` / `ChildProcessGone` report grouped by reason  |
+| Main-process hang (sync fs or `execSync`, a slow sync `ipcMain` handler, heavy JavaScript in main)     | Watchdog worker thread + `inspector` `Debugger.pause` on main              | `MainProcessUnresponsive` report grouped by main's stuck JS frame  |
 | Error in a preload script                                                                              | `webContents` `preload-error`                                              | JavaScript report                                                  |
 
 **Error chains.** A JavaScript error with a `cause` (posted with `post()` or captured in main or a renderer) is sent as a chain: each linked error appears in the BugSplat callstack as a `Caused by:` row with its own stack.
@@ -156,6 +160,25 @@ The renderer client (`init()` / `getClient()` from `@bugsplat/electron/renderer`
 **About mixed-mode stacks.** A native crash report contains native frames from the minidump; JavaScript frames come from the OOM and hang mechanisms above or from JavaScript reports. Electron does not provide a single interleaved native+JavaScript stack, so a crash inside a native addon shows the native stack only. If you need the JS side of a native crash, add context with `setAttribute()` before calling into native code.
 
 `crashed` and `oom` renderer exits already produce a minidump, so they don't create a second JavaScript report by default; `processGone: { renderer: 'all' }` changes that. `killed`, `memory-eviction` and `clean-exit` are never reported unless listed explicitly.
+
+### Main-process hangs
+
+When the main process blocks, every window freezes, and the main process can't report its own hang. `init()` therefore starts a small watchdog on a Node worker thread. The watchdog pings the main thread, and when main has not answered for `thresholdMs` (5 seconds by default) it attaches to main with `inspector.Session.connectToMainThread()`, pauses it with `Debugger.pause` to read its JavaScript call stack, and resumes it straight away. The report is a `MainProcessUnresponsive` error whose stack is main's call stack, with `bugsplat.origin: main.unresponsive`, `bugsplat.processType: browser`, the stall length in `bugsplat.stallMs` and `bugsplat.stackStatus`. One stall produces at most one report, and at most one main-process hang is reported per minute.
+
+What the stack shows depends on where main is stuck:
+
+- **JavaScript** (a long loop, heavy computation, `Atomics.wait`): main pauses within milliseconds and the stack shows the function that is running (`stackStatus: collected`). The watchdog posts this report itself while main is still stuck, so it arrives even if the user then kills the app.
+- **A native call** (`execSync`, `fs.readFileSync` on a slow disk or network share, a `.node` addon): V8 only handles the pause when JavaScript runs again, so the stack is read the moment the call returns (`collected-on-resume`). For Node's sync APIs that point is still inside the call, so the stack includes your caller. For an addon call the top frame can be the next function your code calls. If main never returns to JavaScript, nothing is reported unless you set `reportWithoutStack: true`, which posts after `stackTimeoutMs` with a placeholder frame (`mainUnresponsive.timeout`).
+
+Reports posted while main is still stuck come from the worker. They carry the identity and attributes main had last set, but `beforePost` does not run for them (it lives on the stuck thread), `additionalFilePaths` are not attached, and they are sent with Node's `fetch` whatever `transport` says. When main has recovered by the time the stack is read, the report goes through the client as usual (`bugsplat.postedFrom` says which path was used).
+
+The watchdog stays quiet:
+
+- **while a synchronous dialog is open.** `dialog.showMessageBoxSync()`, `showOpenDialogSync()`, `showSaveDialogSync()` and `showErrorBox()` block main while the user answers, so the SDK wraps them to tell the watchdog. Other native modal loops that block main are not detected and can be reported as hangs.
+- **while the inspector is listening** (`--inspect`, `--inspect-brk`, or `inspector.open()`): a paused debugger would look like a hang, and the watchdog's pause would show up in your debugger.
+- **across system sleep**, and after `app` emits `will-quit`.
+
+Packaged apps need nothing extra: the worker's code is bundled inside `@bugsplat/electron`'s main entry, so there is no file to locate in `app.asar` or in your bundle. Electron's [fuses](https://www.electronjs.org/docs/latest/tutorial/fuses) do not turn it off either: `nodeCliInspect` only controls the `--inspect` flags and `SIGUSR1`, and the in-process inspector the watchdog uses still works with it disabled. The watchdog does nothing until main stalls; until then it costs one idle worker thread (about 11 MB of memory) and one message to main per second. Set `mainUnresponsive: false` to turn it off.
 
 ## Identity and attributes
 

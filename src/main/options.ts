@@ -115,6 +115,22 @@ export interface UnresponsiveOptions {
     reportWithoutStack?: boolean;
 }
 
+export interface MainUnresponsiveOptions {
+    /** How long main's event loop must stop answering before it counts as a hang. Default 5000. */
+    thresholdMs?: number;
+    /**
+     * With `reportWithoutStack`, how long to wait for main to reach JavaScript before posting
+     * without a stack. Default 3000.
+     */
+    stackTimeoutMs?: number;
+    /**
+     * Post a report when no JavaScript stack could be read (main blocked in a native call that
+     * has not returned). Default `false`: the report is posted once main runs JavaScript again,
+     * with the stack, and a native call that never returns is not reported.
+     */
+    reportWithoutStack?: boolean;
+}
+
 export type FetchLike = typeof globalThis.fetch;
 /**
  * `'node'` (default): Node's global fetch. `'net'`: Electron's `net.fetch` once the app is ready
@@ -164,6 +180,8 @@ export interface BugSplatElectronOptions {
     processGone?: ProcessGoneOptions;
     /** Renderer hang reports. `false` disables. */
     unresponsive?: false | UnresponsiveOptions;
+    /** Main-process hang reports (watchdog worker thread + inspector). `false` disables. */
+    mainUnresponsive?: false | MainUnresponsiveOptions;
     transport?: TransportOption;
     /** Single interception point for every report. Return `null` to drop it. */
     beforePost?: BeforePostHook;
@@ -203,6 +221,7 @@ export interface ResolvedOptions {
     renderer: Required<RendererCaptureOptions>;
     processGone: { renderer: false | GoneReason[]; child: false | GoneReason[] };
     unresponsive: false | Required<UnresponsiveOptions>;
+    mainUnresponsive: false | Required<MainUnresponsiveOptions>;
     transport: TransportOption;
     beforePost?: BeforePostHook;
     trustSender?: TrustSender;
@@ -298,6 +317,14 @@ export function resolveOptions(
             child: resolveGoneReasons(options.processGone?.child, native !== false),
         },
         unresponsive,
+        mainUnresponsive:
+            options.mainUnresponsive === false
+                ? false
+                : {
+                      thresholdMs: options.mainUnresponsive?.thresholdMs ?? 5000,
+                      stackTimeoutMs: options.mainUnresponsive?.stackTimeoutMs ?? 3000,
+                      reportWithoutStack: options.mainUnresponsive?.reportWithoutStack ?? false,
+                  },
         transport: options.transport ?? 'node',
         beforePost: options.beforePost,
         trustSender: options.trustSender,

@@ -290,6 +290,40 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expect(callstack(report)).toContain('at unresponsive.not-opted-in (electron)');
     }, 120_000);
 
+    it('main-hang: a JavaScript loop in main is reported by the watchdog while main is stuck', async () => {
+        launch('main-hang');
+        const report = await js.waitFor(isCrash, 30_000);
+        expectIdentity(report.fields, false);
+        expect(attrs(report)).toMatchObject({
+            'bugsplat.origin': 'main.unresponsive',
+            'bugsplat.processType': 'browser',
+            'bugsplat.reason': 'unresponsive',
+            'bugsplat.stackStatus': 'collected',
+            'bugsplat.postedFrom': 'watchdog',
+            channel: 'e2e',
+        });
+        expect(Number(attrs(report)['bugsplat.stallMs'])).toBeGreaterThanOrEqual(5000);
+        expect(exceptions(report)[0].type).toBe('MainProcessUnresponsive');
+        expect(callstack(report)).toMatch(/at spinMainThread \(.*crasher\.js:\d+:\d+\)/);
+        // Main recovers after 10 s; the same stall is not reported again.
+        await new Promise((resolve) => setTimeout(resolve, 8_000));
+        expect(js.requests.filter(isCrash)).toHaveLength(1);
+    }, 60_000);
+
+    it('main-hang-native: main blocked in a native call is reported with its stack once it returns', async () => {
+        launch('main-hang-native');
+        const report = await js.waitFor(isCrash, 30_000);
+        expect(attrs(report)).toMatchObject({
+            'bugsplat.origin': 'main.unresponsive',
+            'bugsplat.stackStatus': 'collected-on-resume',
+            // Main was running again, so it posted through the client (attachments, beforePost).
+            'bugsplat.postedFrom': 'main',
+        });
+        expect(Number(attrs(report)['bugsplat.stallMs'])).toBeGreaterThanOrEqual(7000);
+        expect(callstack(report)).toMatch(/at waitOnChildProcess \(.*crasher\.js:\d+:\d+\)/);
+        expect(report.files['attachment.txt']?.size).toBeGreaterThan(0);
+    }, 60_000);
+
     it('net transport: main-process reports can be sent through Electron net.fetch', async () => {
         const running = launch('main-throw', { extraEnv: { BUGSPLAT_E2E_TRANSPORT: 'net' } });
         const report = await js.waitFor(isCrash);
