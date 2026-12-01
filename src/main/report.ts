@@ -5,7 +5,7 @@ import type { BeforePostHook, PendingReport } from './options';
 
 /**
  * Merge identity, SDK context and per-call options into the options handed to `bugsplat`.
- * Scalar fields: per-call value wins, then identity. Attributes: identity < context < per-call.
+ * Scalar fields: per-call value wins, then identity. Attributes: identity < per-call < the SDK's.
  */
 export function mergeReportOptions(
     identity: IdentitySnapshot,
@@ -14,12 +14,14 @@ export function mergeReportOptions(
     options: BugSplatOptions | undefined,
     extraAttachments: BugSplatAttachment[] = [],
 ): BugSplatOptions {
+    // The SDK's own attributes go last: a report's caller can't make it look like another kind
+    // of report (bugsplat.origin, bugsplat.processType) or come from another page (bugsplat.url).
     const attributes: Record<string, string> = {
         ...identity.attributes,
         ...(identity.notes ? { notes: identity.notes } : {}),
-        'bugsplat.sdk': `@bugsplat/electron/${sdkVersion}`,
-        ...contextAttributes,
         ...(options?.attributes ?? {}),
+        ...contextAttributes,
+        'bugsplat.sdk': `@bugsplat/electron/${sdkVersion}`,
     };
     return {
         appKey: options?.appKey || identity.appKey,
