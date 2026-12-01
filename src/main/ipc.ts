@@ -7,7 +7,7 @@ import {
     type IpcMainInvokeEvent,
     type WebContents,
 } from 'electron';
-import type { IdentityPatch, IdentitySnapshot } from '../shared/identity';
+import { emptyIdentity, type IdentityPatch, type IdentitySnapshot } from '../shared/identity';
 import type { Logger } from '../shared/logger';
 import {
     CHANNELS,
@@ -182,14 +182,17 @@ export function validateIdentityPatch(raw: unknown): IdentityPatch | null {
     return patch;
 }
 
-/** Default trust policy: only top-level frames may post or change identity. */
+/**
+ * Default trust policy: top-level frames of the app's windows may read the identity, change it
+ * and post reports. `<webview>` guests are left out: they usually show third-party content.
+ */
 export const trustTopLevelFrames: TrustSender = (event) => {
     const frame = event.senderFrame;
     if (!frame) {
         return false;
     }
     try {
-        return frame.parent === null;
+        return frame.parent === null && event.sender?.getType?.() !== 'webview';
     } catch {
         return false;
     }
@@ -300,6 +303,8 @@ export function installIpc(
     const trust = options.trustSender ?? trustTopLevelFrames;
     const limiter = new KeyedRateLimiter(5, 1);
     const config = buildBridgeConfig(options, client.sdkVersion);
+    // webContents whose latest page passed `trust` when it said hello.
+    const trustedContents = new WeakSet<WebContents>();
 
     const onHello = (event: IpcMainEvent, request: unknown): void => {
         try {
@@ -312,10 +317,17 @@ export function installIpc(
                     `renderer preload speaks protocol v${hello.protocolVersion} but main speaks v${PROTOCOL_VERSION}; update both @bugsplat/electron bundles`,
                 );
             }
+            // The identity goes only to pages the app trusts; others get none, and no updates.
+            const trusted = trust(event);
+            if (trusted) {
+                trustedContents.add(event.sender);
+            } else {
+                trustedContents.delete(event.sender);
+            }
             const response: HelloResponse = {
                 protocolVersion: PROTOCOL_VERSION,
                 config,
-                identity: client.store.get(),
+                identity: trusted ? client.store.get() : emptyIdentity(),
             };
             event.returnValue = response;
         } catch (error) {
@@ -382,7 +394,11 @@ export function installIpc(
     deps.ipcMain.handle(CHANNELS.post, onPost);
     deps.ipcMain.handle(CHANNELS.update, onUpdate);
     const unsubscribe = client.store.subscribe((snapshot) =>
-        broadcastIdentity(snapshot, safe(deps.getAllWebContents) ?? [], logger),
+        broadcastIdentity(
+            snapshot,
+            (safe(deps.getAllWebContents) ?? []).filter((wc) => trustedContents.has(wc)),
+            logger,
+        ),
     );
 
     return () => {

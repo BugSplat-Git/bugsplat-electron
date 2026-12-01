@@ -5,7 +5,8 @@ import {
     validateIdentityPatch,
     validatePostRequest,
 } from '../../src/main/ipc';
-import { CHANNELS, PROTOCOL_VERSION } from '../../src/shared/protocol';
+import { emptyIdentity } from '../../src/shared/identity';
+import { CHANNELS, PROTOCOL_VERSION, type HelloResponse } from '../../src/shared/protocol';
 import { createTestClient, postedExceptions } from '../helpers/client';
 
 type Handler = (event: unknown, payload: unknown) => unknown;
@@ -158,10 +159,15 @@ describe('installIpc', () => {
     });
 
     it('applies identity updates from renderers and broadcasts to live contents', async () => {
-        const { handlers, event, contents, store } = setup();
-        const live = { isDestroyed: () => false, send: vi.fn() };
-        const dead = { isDestroyed: () => true, send: vi.fn() };
+        const { handlers, listeners, event, contents, store } = setup();
+        const live = { isDestroyed: () => false, send: vi.fn(), getType: () => 'window' };
+        const dead = { isDestroyed: () => true, send: vi.fn(), getType: () => 'window' };
         contents.push(live, dead);
+        for (const sender of [live, dead]) {
+            listeners.get(CHANNELS.hello)!(event({ sender }), {
+                protocolVersion: PROTOCOL_VERSION,
+            });
+        }
         await handlers.get(CHANNELS.update)!(event(), { email: 'r@x.y', attributes: { a: 1 } });
         expect(store.get()).toMatchObject({ email: 'r@x.y', attributes: { a: '1' } });
         expect(live.send).toHaveBeenCalledWith(CHANNELS.identity, {
@@ -172,6 +178,50 @@ describe('installIpc', () => {
             email: 'no',
         });
         expect(store.get().email).toBe('r@x.y');
+    });
+
+    it('keeps the identity from <webview> guests by default', async () => {
+        const { handlers, listeners, event, contents, store } = setup({ email: 'e@x.y' });
+        const guest = { isDestroyed: () => false, send: vi.fn(), getType: () => 'webview' };
+        contents.push(guest);
+        const hello = event({ sender: guest });
+        listeners.get(CHANNELS.hello)!(hello, { protocolVersion: PROTOCOL_VERSION });
+        expect((hello.returnValue as HelloResponse).identity).toEqual(emptyIdentity());
+
+        await handlers.get(CHANNELS.update)!(event({ sender: guest }), { email: 'guest@x.y' });
+        expect(store.get().email).toBe('e@x.y');
+        const posted = await handlers.get(CHANNELS.post)!(event({ sender: guest }), validRequest());
+        expect(posted).toEqual({ error: 'untrusted sender', response: null });
+
+        await handlers.get(CHANNELS.update)!(event(), { email: 'new@x.y' });
+        expect(guest.send).not.toHaveBeenCalled();
+    });
+
+    it('stops sending identity to a window whose new page is not trusted', async () => {
+        const { handlers, listeners, event, contents } = setup({
+            trustSender: (e: { sender: { getURL: () => string } }) =>
+                e.sender.getURL().startsWith('app://'),
+        });
+        let url = 'app://index.html';
+        const window = {
+            isDestroyed: () => false,
+            send: vi.fn(),
+            getType: () => 'window',
+            getURL: () => url,
+        };
+        contents.push(window);
+        listeners.get(CHANNELS.hello)!(event({ sender: window }), {
+            protocolVersion: PROTOCOL_VERSION,
+        });
+        await handlers.get(CHANNELS.update)!(event({ sender: window }), { email: 'a@x.y' });
+        expect(window.send).toHaveBeenCalledTimes(1);
+
+        url = 'https://third-party.example';
+        const hello = event({ sender: window });
+        listeners.get(CHANNELS.hello)!(hello, { protocolVersion: PROTOCOL_VERSION });
+        expect((hello.returnValue as HelloResponse).identity).toEqual(emptyIdentity());
+        await handlers.get(CHANNELS.update)!(event(), { email: 'b@x.y' });
+        expect(window.send).toHaveBeenCalledTimes(1);
     });
 
     it('disposes handlers', () => {
