@@ -26,9 +26,17 @@ export function installCapture(
             return '<renderer>';
         }
     };
+    const pageUrl = (): string | undefined => {
+        try {
+            return scope.location.href;
+        } catch {
+            return undefined;
+        }
+    };
     const onErrorEvent = (event: ErrorEvent): void => {
         try {
-            onError(serializeErrorEvent(event, href()), 'renderer.error');
+            const hiddenUrl = options.includeUrl === false ? pageUrl() : undefined;
+            onError(serializeErrorEvent(event, href(), hiddenUrl), 'renderer.error');
         } catch {
             // never throw from an error handler
         }

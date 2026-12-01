@@ -49,6 +49,20 @@ describe('serializeError', () => {
         expect(serialized.stack).toBe('Error: Script error.\n    at <anonymous> (app.js:10:5)');
     });
 
+    it('replaces an error event filename that names the hidden page URL', () => {
+        const event = { message: 'boom', filename: 'https://app/page?q=1', lineno: 3, colno: 7 };
+        expect(serializeErrorEvent(event, '<renderer>', 'https://app/page?q=1#top').stack).toBe(
+            'Error: boom\n    at <anonymous> (<renderer>:3:7)',
+        );
+        expect(
+            serializeErrorEvent(
+                { ...event, filename: 'https://app/app.js' },
+                '<renderer>',
+                'https://app/page?q=1',
+            ).stack,
+        ).toBe('Error: boom\n    at <anonymous> (https://app/app.js:3:7)');
+    });
+
     it('prefers the error object of an error event when present', () => {
         const serialized = serializeErrorEvent({ message: 'x', error: new Error('real') });
         expect(serialized.message).toBe('real');

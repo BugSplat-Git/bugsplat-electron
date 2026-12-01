@@ -26,4 +26,24 @@ describe('mergeReportOptions', () => {
             'bugsplat.sdk': '@bugsplat/electron/1.2.3',
         });
     });
+
+    it("drops a report's bugsplat.* attributes that the SDK leaves unset", () => {
+        const merged = mergeReportOptions(
+            emptyIdentity(),
+            '1.2.3',
+            { 'bugsplat.processType': 'renderer' },
+            {
+                attributes: {
+                    plan: 'pro',
+                    'bugsplat.url': 'https://spoofed/',
+                    'bugsplat.title': 't',
+                },
+            },
+        );
+        expect(merged.attributes).toEqual({
+            plan: 'pro',
+            'bugsplat.processType': 'renderer',
+            'bugsplat.sdk': '@bugsplat/electron/1.2.3',
+        });
+    });
 });

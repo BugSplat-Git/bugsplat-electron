@@ -72,7 +72,11 @@ export function installPreload(): void {
             const request: PostRequest = {
                 kind: 'crash',
                 origin: 'renderer.error',
-                error: serializeErrorEvent(event, href ?? '<renderer>'),
+                error: serializeErrorEvent(
+                    event,
+                    href ?? '<renderer>',
+                    href === undefined ? window.location.href : undefined,
+                ),
                 context: {
                     href,
                     visibilityState: document.visibilityState,

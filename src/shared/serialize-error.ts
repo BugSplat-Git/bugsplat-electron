@@ -56,7 +56,16 @@ export function serializeError(
     return { name: 'Error', message, stack: synthesizeStack('Error', message, location) };
 }
 
-/** Build a `SerializedError` from the arguments of a window `error` event. */
+function withoutFragment(url: string): string {
+    const hash = url.indexOf('#');
+    return hash === -1 ? url : url.slice(0, hash);
+}
+
+/**
+ * Build a `SerializedError` from the arguments of a window `error` event.
+ * `hiddenUrl` is the page URL when it must stay out of the report: an error thrown by an
+ * inline script names the page as its file, and that name is replaced with `href`.
+ */
 export function serializeErrorEvent(
     event: {
         message?: unknown;
@@ -66,12 +75,18 @@ export function serializeErrorEvent(
         error?: unknown;
     },
     href: string = '<unknown>',
+    hiddenUrl?: string,
 ): SerializedError {
     if (event.error !== null && event.error !== undefined) {
         return serializeError(event.error, href);
     }
     const message = describeValue(event.message ?? 'Unknown error', LIMITS.messageBytes);
-    const filename = typeof event.filename === 'string' && event.filename ? event.filename : href;
+    const named = typeof event.filename === 'string' && event.filename ? event.filename : '';
+    const hidden =
+        named !== '' &&
+        hiddenUrl !== undefined &&
+        withoutFragment(named) === withoutFragment(hiddenUrl);
+    const filename = named && !hidden ? named : href;
     const line = typeof event.lineno === 'number' ? event.lineno : 0;
     const col = typeof event.colno === 'number' ? event.colno : 0;
     return {

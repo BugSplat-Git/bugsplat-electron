@@ -72,6 +72,36 @@ describe('renderer init (bridge mode)', () => {
         }
     });
 
+    it('keeps the page URL out of error events from inline scripts when includeUrl is false', async () => {
+        win.__bugsplat = bridge = fakeBridge({
+            getConfig: () => ({
+                database: 'fred',
+                application: 'app',
+                version: '2.0.0',
+                sdkVersion: 'x',
+                capture: {
+                    errors: true,
+                    unhandledRejections: true,
+                    fallback: true,
+                    includeUrl: false,
+                },
+            }),
+        });
+        init();
+        window.dispatchEvent(
+            new ErrorEvent('error', {
+                message: 'inline boom',
+                filename: window.location.href,
+                lineno: 4,
+                colno: 2,
+            }),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const [[request]] = (bridge.post as ReturnType<typeof vi.fn>).mock.calls;
+        const { stack } = (request as { error: { stack: string } }).error;
+        expect(stack).toBe('Error: inline boom\n    at <anonymous> (<renderer>:4:2)');
+    });
+
     it('uses the bridge config and claims capture', () => {
         const client = init();
         expect(client.mode).toBe('bridge');
