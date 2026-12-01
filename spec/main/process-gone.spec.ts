@@ -11,8 +11,9 @@ const wc = () => ({
     getType: () => 'window',
 });
 
-function setup(processGone = {}, native: false | undefined = undefined) {
+function setup(processGone = {}, native: false | undefined = undefined, nativeStarted = true) {
     const test = createTestClient();
+    test.client.nativeStarted = native !== false && nativeStarted;
     const report = vi
         .spyOn(test.client, 'report')
         .mockResolvedValue({ error: null, response: null, original: '' } as never);
@@ -65,6 +66,19 @@ describe('installProcessGone', () => {
         expect(options.processGone.renderer).toContain('crashed');
         app.emit('render-process-gone', {}, wc(), { reason: 'oom', exitCode: -1 });
         expect(report).toHaveBeenCalledTimes(1);
+    });
+
+    it('also reports crashed/oom by default when native reporting failed to start', () => {
+        const { app, report } = setup({}, undefined, false);
+        app.emit('render-process-gone', {}, wc(), { reason: 'crashed', exitCode: 11 });
+        app.emit('child-process-gone', {}, { type: 'Utility', reason: 'oom', exitCode: -1 });
+        expect(report).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps an explicit list as it is when native reporting failed to start', () => {
+        const { app, report } = setup({ renderer: ['abnormal-exit'] }, undefined, false);
+        app.emit('render-process-gone', {}, wc(), { reason: 'crashed', exitCode: 11 });
+        expect(report).not.toHaveBeenCalled();
     });
 
     it('supports "all" and explicit lists and false', () => {
