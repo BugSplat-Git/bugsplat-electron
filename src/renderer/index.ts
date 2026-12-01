@@ -7,6 +7,7 @@ import {
 import type { IdentityPatch, IdentitySnapshot } from '../shared/identity';
 import { createLogger, type Logger } from '../shared/logger';
 import type {
+    BridgeConfig,
     BugSplatBridge,
     PostRequest,
     RendererContext,
@@ -67,8 +68,13 @@ export class BugSplatRenderer extends BugSplat {
     readonly mode: RendererMode;
     readonly logger: Logger;
     private readonly bridge: BugSplatBridge | null;
+    /** @internal The main process's configuration, `null` in HTTP mode. */
+    readonly bridgeConfig: BridgeConfig | null;
     private identity: IdentitySnapshot | null;
     private readonly scope: Window;
+    // HTTP mode only: bugsplat's own attributes are replaced wholesale, so merges happen here.
+    private localAttributes: Record<string, string> = {};
+    private localNotes = '';
 
     constructor(scope: Window, options: RendererInitOptions, logger: Logger) {
         const located = locateBridge(scope, SDK_VERSION, logger);
@@ -82,6 +88,7 @@ export class BugSplatRenderer extends BugSplat {
         this.logger = logger;
         this.mode = located.mode;
         this.bridge = located.bridge;
+        this.bridgeConfig = config;
         this.identity = located.bridge?.getIdentity() ?? null;
         located.bridge?.onIdentity((snapshot) => {
             this.identity = snapshot;
@@ -114,7 +121,10 @@ export class BugSplatRenderer extends BugSplat {
     }
 
     setNotes(notes: string): void {
-        this.update({ notes }, () => undefined);
+        this.update({ notes }, () => {
+            this.localNotes = notes;
+            this.applyLocalAttributes();
+        });
     }
 
     setAttribute(key: string, value: string): void {
@@ -122,11 +132,17 @@ export class BugSplatRenderer extends BugSplat {
     }
 
     setAttributes(attributes: Record<string, string>): void {
-        this.update({ attributes }, () => super.setDefaultAttributes(attributes));
+        this.update({ attributes }, () => {
+            Object.assign(this.localAttributes, attributes);
+            this.applyLocalAttributes();
+        });
     }
 
     removeAttribute(key: string): void {
-        this.update({ attributes: { [key]: null } }, () => undefined);
+        this.update({ attributes: { [key]: null } }, () => {
+            delete this.localAttributes[key];
+            this.applyLocalAttributes();
+        });
     }
 
     override setDefaultAppKey(appKey: string): void {
@@ -146,9 +162,18 @@ export class BugSplatRenderer extends BugSplat {
     }
 
     override setDefaultAttributes(attributes: Record<string, string>): void {
-        this.update({ attributes, replaceAttributes: true }, () =>
-            super.setDefaultAttributes(attributes),
-        );
+        this.update({ attributes, replaceAttributes: true }, () => {
+            this.localAttributes = { ...attributes };
+            this.applyLocalAttributes();
+        });
+    }
+
+    /** HTTP mode: hand bugsplat the merged attributes, with notes as the main process sends them. */
+    private applyLocalAttributes(): void {
+        super.setDefaultAttributes({
+            ...this.localAttributes,
+            ...(this.localNotes ? { notes: this.localNotes } : {}),
+        });
     }
 
     /** Post an error. Never rejects. */
@@ -216,6 +241,9 @@ export class BugSplatRenderer extends BugSplat {
     }
 
     private href(): string {
+        if (this.bridgeConfig?.capture.includeUrl === false) {
+            return '<renderer>';
+        }
         try {
             return this.scope.location.href;
         } catch {
@@ -282,7 +310,7 @@ function scopeOf(): Window | null {
     return typeof window === 'undefined' ? null : window;
 }
 
-/** Initialize BugSplat in this renderer. Idempotent; never throws. */
+/** Initialize BugSplat in this renderer. Idempotent; throws only when there is no `window`. */
 export function init(options: RendererInitOptions = {}): BugSplatRenderer {
     const scope = scopeOf();
     const logger = createLogger(options.logger, '[bugsplat renderer]');
@@ -299,13 +327,12 @@ export function init(options: RendererInitOptions = {}): BugSplatRenderer {
     const client = new BugSplatRenderer(scope, options, logger);
     (scope as unknown as Record<string, unknown>)[CLIENT_KEY] = client;
 
-    const config = client.getIdentity()
-        ? locateBridge(scope, SDK_VERSION).bridge?.getConfig()
-        : null;
+    const config = client.bridgeConfig;
     const capture = {
         errors: options.captureErrors ?? config?.capture.errors ?? true,
         unhandledRejections:
             options.captureUnhandledRejections ?? config?.capture.unhandledRejections ?? true,
+        includeUrl: config?.capture.includeUrl ?? true,
     };
     try {
         installCapture(scope, capture, (error, origin) => {
@@ -338,9 +365,24 @@ export function getClient(): BugSplatRenderer | null {
     return client instanceof BugSplatRenderer ? client : null;
 }
 
-/** Post an error (initializes the renderer client on first use). */
-export function post(error: Error | string, options?: BugSplatOptions): Promise<BugSplatResponse> {
-    return (getClient() ?? init()).post(error, options);
+/** Post an error (initializes the renderer client on first use). Never rejects. */
+export async function post(
+    error: Error | string,
+    options?: BugSplatOptions,
+): Promise<BugSplatResponse> {
+    let client: BugSplatRenderer;
+    try {
+        client = getClient() ?? init();
+    } catch (cause) {
+        return {
+            error: new Error(
+                `BugSplat Error: ${cause instanceof Error ? cause.message : String(cause)}`,
+            ),
+            response: null,
+            original: error,
+        } as BugSplatResponse;
+    }
+    return client.post(error, options);
 }
 
 export function setAttribute(key: string, value: string): void {

@@ -6,6 +6,8 @@ export type CaptureOrigin = 'renderer.error' | 'renderer.unhandledrejection';
 export interface CaptureOptions {
     errors: boolean;
     unhandledRejections: boolean;
+    /** `false` keeps the page URL out of the stacks written for errors that have none. */
+    includeUrl?: boolean;
 }
 
 /** Hook window `error` / `unhandledrejection` in the main world. Returns a disposer. */
@@ -15,6 +17,9 @@ export function installCapture(
     onError: (error: SerializedError, origin: CaptureOrigin) => void,
 ): () => void {
     const href = (): string => {
+        if (options.includeUrl === false) {
+            return '<renderer>';
+        }
         try {
             return scope.location.href;
         } catch {

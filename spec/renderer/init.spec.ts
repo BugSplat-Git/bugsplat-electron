@@ -41,6 +41,37 @@ describe('renderer init (bridge mode)', () => {
         win.__bugsplat = bridge;
     });
 
+    it('keeps the page URL out of stacks it writes when includeUrl is false', async () => {
+        win.__bugsplat = bridge = fakeBridge({
+            getConfig: () => ({
+                database: 'fred',
+                application: 'app',
+                version: '2.0.0',
+                sdkVersion: 'x',
+                capture: {
+                    errors: true,
+                    unhandledRejections: true,
+                    fallback: true,
+                    includeUrl: false,
+                },
+            }),
+        });
+        const client = init();
+        await client.post('a string, so the SDK writes the stack');
+        window.dispatchEvent(
+            Object.assign(new Event('unhandledrejection'), { reason: 'rejected with a string' }),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const stacks = (bridge.post as ReturnType<typeof vi.fn>).mock.calls.map(
+            ([request]) => (request as { error: { stack: string } }).error.stack,
+        );
+        expect(stacks).toHaveLength(2);
+        for (const stack of stacks) {
+            expect(stack).toContain('<renderer>');
+            expect(stack).not.toContain(window.location.href);
+        }
+    });
+
     it('uses the bridge config and claims capture', () => {
         const client = init();
         expect(client.mode).toBe('bridge');
