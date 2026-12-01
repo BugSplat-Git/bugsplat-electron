@@ -9,14 +9,19 @@
  * hands the report to main, which posts it through the client (`beforePost`, attachments).
  */
 import { BugSplat } from 'bugsplat';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { Session, type Debugger } from 'node:inspector';
+import { dirname } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
 import { mergeReportOptions } from '../report';
 import {
+    HANDOFF_MS,
     StallDetector,
     buildMainHangReport,
+    chooseDelivery,
     hasAppCaller,
     mainHangAttributes,
+    serializePendingHang,
     toMainHangError,
     type MainHangReport,
     type MainStackStatus,
@@ -27,8 +32,6 @@ import {
     type WorkerToMain,
 } from './main-watchdog';
 
-/** How long to wait for main to answer again before the worker posts the report itself. */
-const HANDOFF_MS = 1000;
 /**
  * A pause that lands this soon means main was running JavaScript (measured: 1-40 ms in a busy
  * loop). Later than that, main was blocked in a native call and the pause landed on return.
@@ -158,12 +161,26 @@ async function handleStall(stall: StallInfo): Promise<void> {
     const stallMs = (recovered ? lastStall.endedMs : undefined) ?? now - stall.startedAt;
     detector.markReported(now);
     const report = buildMainHangReport(stallMs, captured.status, captured.frames);
-    if (recovered) {
+    const delivery = chooseDelivery(recovered, config.workerMayPost);
+    if (delivery === 'main') {
         // Main is running again: let it post through the client (beforePost, attachments).
         send({ type: 'report', report });
-        return;
+    } else if (delivery === 'watchdog') {
+        await postFromWorker(report);
+    } else {
+        // beforePost or a custom transport only run on main. Leave the report on disk; main
+        // posts it when this message is handled (it recovered) or at the next launch.
+        writePendingHang(report);
+        send({ type: 'pending' });
     }
-    await postFromWorker(report);
+}
+
+/** Write the pending report atomically (temporary file, then rename). */
+function writePendingHang(report: MainHangReport): void {
+    const temporary = `${config.pendingPath}.${process.pid}.tmp`;
+    mkdirSync(dirname(config.pendingPath), { recursive: true });
+    writeFileSync(temporary, serializePendingHang(report));
+    renameSync(temporary, config.pendingPath);
 }
 
 let handling = false;

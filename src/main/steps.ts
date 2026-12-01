@@ -6,7 +6,11 @@ import { registerPreloadEverywhere } from './preload-registrar';
 import { installPreloadErrorCapture } from './signals/preload-error';
 import { installProcessGone } from './signals/process-gone';
 import { defaultTrackerDeps } from './signals/track-web-contents';
-import { installMainUnresponsive } from './signals/main-unresponsive';
+import {
+    defaultPendingHangPath,
+    installMainUnresponsive,
+    postPendingHang,
+} from './signals/main-unresponsive';
 import { installDocumentPolicyInjection, installUnresponsive } from './signals/unresponsive';
 
 /** Setup steps run by `init()` after the native reporter and main-process handlers. */
@@ -64,8 +68,12 @@ export function defaultSteps(): InitStep[] {
         {
             name: 'main-process hang reports',
             run: ({ client, options, logger }) => {
-                if (options.mainUnresponsive !== false) {
-                    installMainUnresponsive(client, options.mainUnresponsive, logger);
+                // A hang report left on disk by the previous run (the app was killed while hung).
+                if (client.enabled) {
+                    void postPendingHang(client, defaultPendingHangPath(), 'next-launch', logger);
+                }
+                if (options.experimentalHangDetection) {
+                    installMainUnresponsive(client, logger);
                 }
             },
         },

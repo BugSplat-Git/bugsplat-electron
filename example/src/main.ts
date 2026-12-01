@@ -46,6 +46,19 @@ const bugsplat = init({
         exitOnUnhandledRejection: e2e,
     },
     transport: process.env.BUGSPLAT_E2E_TRANSPORT === 'net' ? 'net' : 'node',
+    // Experimental: report main-process hangs with main's JavaScript stack.
+    experimentalHangDetection: true,
+    // e2e: prove main-process hang reports go through beforePost when one is set.
+    beforePost:
+        process.env.BUGSPLAT_E2E_BEFORE_POST === '1'
+            ? (report) => ({
+                  ...report,
+                  options: {
+                      ...report.options,
+                      attributes: { ...report.options.attributes, beforePost: 'ran' },
+                  },
+              })
+            : undefined,
 });
 
 // Serve the UI from a custom scheme so responses can carry the Document-Policy header that

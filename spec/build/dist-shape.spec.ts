@@ -30,7 +30,9 @@ describe.skipIf(!existsSync(dist))('dist shape', () => {
             const literal = line!.slice(line!.indexOf('=') + 1).trim();
             const source = new Function(`return ${literal}`)() as string;
             const requires = [...source.matchAll(/require\((['"])([^'"]+)\1\)/g)].map((m) => m[2]);
-            expect(new Set(requires)).toEqual(new Set(['node:inspector', 'node:worker_threads']));
+            expect(new Set(requires)).toEqual(
+                new Set(['node:fs', 'node:inspector', 'node:path', 'node:worker_threads']),
+            );
             expect(source).toContain('connectToMainThread');
             expect(source).toContain('post/js/');
         }

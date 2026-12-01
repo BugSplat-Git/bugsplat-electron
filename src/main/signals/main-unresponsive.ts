@@ -1,16 +1,21 @@
 import { app, dialog } from 'electron';
+import { promises as fs } from 'node:fs';
 import { url as inspectorUrl } from 'node:inspector';
+import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import watchdogSource from 'virtual:main-watchdog-worker';
 import type { Logger } from '../../shared/logger';
 import type { BugSplatElectron } from '../client';
-import type { MainUnresponsiveOptions } from '../options';
 import {
+    DEFAULT_HANG_SETTINGS,
     MAIN_HANG_REPORT_INTERVAL_MS,
     mainHangAttributes,
+    parsePendingHang,
     pingIntervalFor,
     toMainHangError,
     type MainToWorker,
+    type HangSettings,
+    type PostedFrom,
     type WatchdogConfig,
     type WorkerToMain,
 } from './main-watchdog';
@@ -38,6 +43,54 @@ export interface MainUnresponsiveDeps {
     isDebugging: () => boolean;
     app: Pick<typeof app, 'on' | 'removeListener'>;
     dialog: object | undefined;
+    /** Where the worker leaves a report that main has to post (see `WatchdogConfig.workerMayPost`). */
+    pendingPath: string;
+}
+
+/** `<userData>/bugsplat/pending-main-hang.json`, resolved when `init()` runs. */
+export function defaultPendingHangPath(): string {
+    try {
+        return join(app.getPath('userData'), 'bugsplat', 'pending-main-hang.json');
+    } catch {
+        return '';
+    }
+}
+
+/**
+ * Post a hang report the watchdog left on disk, through the client (so `beforePost` and the
+ * transport apply), then delete the file. Resolves `false` when there was nothing to post.
+ */
+export async function postPendingHang(
+    client: BugSplatElectron,
+    pendingPath: string,
+    postedFrom: Extract<PostedFrom, 'pending' | 'next-launch'>,
+    logger: Logger,
+): Promise<boolean> {
+    if (!pendingPath) {
+        return false;
+    }
+    let text: string;
+    try {
+        text = await fs.readFile(pendingPath, 'utf8');
+    } catch {
+        return false;
+    }
+    const report = parsePendingHang(text);
+    try {
+        if (report) {
+            await client.report({
+                kind: 'crash',
+                origin: 'main.unresponsive',
+                error: toMainHangError(report),
+                contextAttributes: mainHangAttributes(report, postedFrom),
+            });
+        } else {
+            logger.warn(`ignoring an unreadable main-process hang report: ${pendingPath}`);
+        }
+    } finally {
+        await fs.rm(pendingPath, { force: true }).catch(() => undefined);
+    }
+    return report !== null;
 }
 
 export const defaultMainUnresponsiveDeps = (): MainUnresponsiveDeps => ({
@@ -47,6 +100,7 @@ export const defaultMainUnresponsiveDeps = (): MainUnresponsiveDeps => ({
     isDebugging: () => inspectorUrl() !== undefined,
     app,
     dialog,
+    pendingPath: defaultPendingHangPath(),
 });
 
 /**
@@ -92,9 +146,9 @@ export function wrapSyncDialogs(
  */
 export function installMainUnresponsive(
     client: BugSplatElectron,
-    options: Required<MainUnresponsiveOptions>,
     logger: Logger,
     deps: MainUnresponsiveDeps = defaultMainUnresponsiveDeps(),
+    settings: HangSettings = DEFAULT_HANG_SETTINGS,
 ): () => void {
     if (!client.enabled) {
         return () => undefined;
@@ -105,10 +159,10 @@ export function installMainUnresponsive(
     }
     const resolved = client.resolvedOptions;
     const config: WatchdogConfig = {
-        thresholdMs: options.thresholdMs,
-        intervalMs: pingIntervalFor(options.thresholdMs),
-        stackTimeoutMs: options.stackTimeoutMs,
-        reportWithoutStack: options.reportWithoutStack,
+        thresholdMs: settings.thresholdMs,
+        intervalMs: pingIntervalFor(settings.thresholdMs),
+        stackTimeoutMs: settings.stackTimeoutMs,
+        reportWithoutStack: settings.reportWithoutStack,
         reportIntervalMs: MAIN_HANG_REPORT_INTERVAL_MS,
         database: resolved.database,
         application: resolved.application,
@@ -116,6 +170,9 @@ export function installMainUnresponsive(
         sdkVersion: client.sdkVersion,
         identity: client.getIdentity(),
         debugging: deps.isDebugging(),
+        // beforePost and a custom transport only exist on main: never bypass them.
+        workerMayPost: !resolved.beforePost && resolved.transport === 'node',
+        pendingPath: deps.pendingPath,
     };
 
     let worker: WatchdogWorker;
@@ -144,6 +201,8 @@ export function installMainUnresponsive(
                 error: toMainHangError(message.report),
                 contextAttributes: mainHangAttributes(message.report, 'main'),
             });
+        } else if (message.type === 'pending') {
+            void postPendingHang(client, deps.pendingPath, 'pending', logger);
         } else if (message.type === 'log') {
             logger[message.level](message.message);
         }

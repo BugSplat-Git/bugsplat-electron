@@ -1,18 +1,30 @@
 import { EventEmitter } from 'node:events';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { resolveOptions } from '../../src/main/options';
+import {
+    resolveOptions,
+    type BugSplatElectronOptions,
+    type PendingReport,
+} from '../../src/main/options';
 import {
     installMainUnresponsive,
+    postPendingHang,
     wrapSyncDialogs,
     type MainUnresponsiveDeps,
     type WatchdogWorker,
 } from '../../src/main/signals/main-unresponsive';
 import {
+    DEFAULT_HANG_SETTINGS,
     MAIN_HANG_REPORT_INTERVAL_MS,
     StallDetector,
     buildMainHangReport,
+    chooseDelivery,
     hasAppCaller,
+    parsePendingHang,
     pingIntervalFor,
+    serializePendingHang,
     toMainHangError,
     type MainToWorker,
     type WatchdogConfig,
@@ -157,30 +169,42 @@ describe('stack helpers', () => {
     });
 });
 
-describe('resolveOptions mainUnresponsive', () => {
+describe('resolveOptions experimentalHangDetection', () => {
     const defaults = { appName: 'a', appVersion: '1' };
 
-    it('is on by default with a 5 s threshold', () => {
-        expect(resolveOptions({ database: 'd' }, defaults).mainUnresponsive).toEqual({
+    it('is off unless the app opts in', () => {
+        const resolve = (value?: boolean) =>
+            resolveOptions({ database: 'd', experimentalHangDetection: value }, defaults)
+                .experimentalHangDetection;
+        expect(resolve()).toBe(false);
+        expect(resolve(false)).toBe(false);
+        expect(resolve(true)).toBe(true);
+        expect(DEFAULT_HANG_SETTINGS).toEqual({
             thresholdMs: 5000,
             stackTimeoutMs: 3000,
             reportWithoutStack: false,
         });
     });
+});
 
-    it('can be disabled or tuned', () => {
+describe('delivery and the pending file', () => {
+    it('hands to main when it recovered, else posts from the worker only when allowed', () => {
+        expect(chooseDelivery(true, true)).toBe('main');
+        expect(chooseDelivery(true, false)).toBe('main');
+        expect(chooseDelivery(false, true)).toBe('watchdog');
+        expect(chooseDelivery(false, false)).toBe('pending');
+    });
+
+    it('round-trips a report and rejects anything else', () => {
+        const report = buildMainHangReport(6000, 'collected', [
+            { functionName: 'spin', url: 'file:///app/main.js', line: 1, column: 1 },
+        ]);
+        expect(parsePendingHang(serializePendingHang(report))).toEqual(report);
+        expect(parsePendingHang('not json')).toBeNull();
+        expect(parsePendingHang('{"format":2,"report":{}}')).toBeNull();
         expect(
-            resolveOptions({ database: 'd', mainUnresponsive: false }, defaults).mainUnresponsive,
-        ).toBe(false);
-        expect(
-            resolveOptions(
-                {
-                    database: 'd',
-                    mainUnresponsive: { thresholdMs: 2000, reportWithoutStack: true },
-                },
-                defaults,
-            ).mainUnresponsive,
-        ).toEqual({ thresholdMs: 2000, stackTimeoutMs: 3000, reportWithoutStack: true });
+            parsePendingHang(JSON.stringify({ format: 1, report: { message: 'x' } })),
+        ).toBeNull();
     });
 });
 
@@ -233,28 +257,29 @@ class FakeWorker extends EventEmitter implements WatchdogWorker {
     }
 }
 
-function setup(overrides: Partial<MainUnresponsiveDeps> = {}, database = 'fred') {
-    const test = createTestClient({ database });
+function setup(
+    overrides: Partial<MainUnresponsiveDeps> = {},
+    clientOptions: Partial<BugSplatElectronOptions> = {},
+) {
+    const test = createTestClient({ database: 'fred', ...clientOptions });
+    const pendingPath = join(mkdtempSync(join(tmpdir(), 'bugsplat-hang-')), 'pending.json');
     const worker = new FakeWorker();
     const app = new EventEmitter();
     const dialog = { showMessageBoxSync: vi.fn(() => 0) };
     const createWorker = vi.fn((_source: string, _config: WatchdogConfig) => worker);
     let debugging = false;
-    const stop = installMainUnresponsive(
-        test.client,
-        { thresholdMs: 5000, stackTimeoutMs: 3000, reportWithoutStack: false },
-        test.client.logger,
-        {
-            source: 'worker source',
-            createWorker,
-            isDebugging: () => debugging,
-            app: app as never,
-            dialog,
-            ...overrides,
-        },
-    );
+    const stop = installMainUnresponsive(test.client, test.client.logger, {
+        source: 'worker source',
+        createWorker,
+        isDebugging: () => debugging,
+        app: app as never,
+        dialog,
+        pendingPath,
+        ...overrides,
+    });
     return {
         ...test,
+        pendingPath,
         worker,
         app,
         dialog,
@@ -281,6 +306,48 @@ describe('installMainUnresponsive', () => {
             version: '1.0.0',
             sdkVersion: '0.0.0-test',
             debugging: false,
+            workerMayPost: true,
+        });
+        expect(workerConfig.pendingPath).toMatch(/pending\.json$/);
+    });
+
+    it('never lets the worker post when beforePost or a custom transport is set', () => {
+        const config = (options: Partial<BugSplatElectronOptions>) =>
+            setup({}, options).createWorker.mock.calls[0][1];
+        expect(config({ beforePost: (report) => report }).workerMayPost).toBe(false);
+        expect(config({ transport: 'net' }).workerMayPost).toBe(false);
+        expect(config({ transport: async () => new Response() }).workerMayPost).toBe(false);
+        expect(config({ transport: 'node' }).workerMayPost).toBe(true);
+    });
+
+    it('posts a pending report through beforePost when main recovers late, then deletes it', async () => {
+        const beforePost = vi.fn((report: PendingReport) => ({
+            ...report,
+            options: {
+                ...report.options,
+                attributes: { ...report.options.attributes, scrubbed: 'yes' },
+            },
+        }));
+        const { worker, lastBody, pendingPath } = setup({}, { beforePost });
+        writeFileSync(
+            pendingPath,
+            serializePendingHang(
+                buildMainHangReport(9000, 'collected', [
+                    { functionName: 'spin', url: 'file:///app/main.js', line: 4, column: 2 },
+                ]),
+            ),
+        );
+        worker.fromWorker({ type: 'pending' });
+        await vi.waitFor(() => expect(existsSync(pendingPath)).toBe(false));
+        expect(beforePost).toHaveBeenCalledTimes(1);
+        expect(postedExceptions(lastBody())[0].stack).toContain(
+            'at spin (file:///app/main.js:4:2)',
+        );
+        expect(JSON.parse(String(lastBody().get('attributes')))).toMatchObject({
+            'bugsplat.origin': 'main.unresponsive',
+            'bugsplat.postedFrom': 'pending',
+            'bugsplat.stallMs': '9000',
+            scrubbed: 'yes',
         });
     });
 
@@ -353,7 +420,7 @@ describe('installMainUnresponsive', () => {
     });
 
     it('does nothing without a database, and warns when the worker is missing or fails', () => {
-        expect(setup({}, '').createWorker).not.toHaveBeenCalled();
+        expect(setup({}, { database: '' }).createWorker).not.toHaveBeenCalled();
 
         const missing = setup({ source: '' });
         expect(missing.createWorker).not.toHaveBeenCalled();
@@ -371,6 +438,43 @@ describe('installMainUnresponsive', () => {
             '[bugsplat]',
             expect.stringContaining('cannot start a worker'),
             expect.any(Error),
+        );
+    });
+});
+
+describe('postPendingHang (next launch)', () => {
+    const pendingFile = (contents?: string) => {
+        const path = join(mkdtempSync(join(tmpdir(), 'bugsplat-hang-')), 'pending.json');
+        if (contents !== undefined) {
+            writeFileSync(path, contents);
+        }
+        return path;
+    };
+
+    it('posts the report left by a killed run and deletes the file', async () => {
+        const { client, lastBody } = createTestClient();
+        const path = pendingFile(serializePendingHang(buildMainHangReport(12_000, 'timeout', [])));
+        expect(await postPendingHang(client, path, 'next-launch', client.logger)).toBe(true);
+        expect(existsSync(path)).toBe(false);
+        expect(JSON.parse(String(lastBody().get('attributes')))).toMatchObject({
+            'bugsplat.postedFrom': 'next-launch',
+            'bugsplat.stackStatus': 'timeout',
+        });
+    });
+
+    it('does nothing without a file, and drops an unreadable one with a warning', async () => {
+        const { client, fetchSpy, logger } = createTestClient();
+        expect(await postPendingHang(client, pendingFile(), 'next-launch', client.logger)).toBe(
+            false,
+        );
+        expect(await postPendingHang(client, '', 'next-launch', client.logger)).toBe(false);
+        const broken = pendingFile('{"format":1}');
+        expect(await postPendingHang(client, broken, 'next-launch', client.logger)).toBe(false);
+        expect(existsSync(broken)).toBe(false);
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(logger.warn).toHaveBeenCalledWith(
+            '[bugsplat]',
+            expect.stringContaining('unreadable'),
         );
     });
 });

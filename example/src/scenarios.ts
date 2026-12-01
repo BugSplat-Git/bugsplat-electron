@@ -2,7 +2,7 @@
  * Every demo scenario, shared by the UI buttons and the `--scenario=<name>` CLI used by e2e.
  * Main-process scenarios run here; renderer scenarios are forwarded to the page.
  */
-import { app, utilityProcess, type BrowserWindow } from 'electron';
+import { app, Menu, utilityProcess, type BrowserWindow } from 'electron';
 import { existsSync } from 'node:fs';
 import * as path from 'node:path';
 import type { BugSplatElectron } from '@bugsplat/electron';
@@ -24,6 +24,7 @@ export const MAIN_SCENARIOS = [
     'addon-crash',
     'main-hang',
     'main-hang-native',
+    'main-menu',
 ] as const;
 
 export const RENDERER_SCENARIOS = [
@@ -104,10 +105,23 @@ export async function runScenario(name: ScenarioName, ctx: ScenarioContext): Pro
             setTimeout(() => addon.add(1, 2), 10);
             return 'crashing inside the native addon';
         }
-        case 'main-hang':
+        case 'main-hang': {
             // Longer than the 5 s threshold: the watchdog reports while main is still stuck.
-            setTimeout(() => spinMainThread(10_000), 10);
-            return 'spinning the main process for 10s';
+            const ms = Number(process.env.BUGSPLAT_E2E_HANG_MS) || 10_000;
+            setTimeout(() => spinMainThread(ms), 10);
+            return `spinning the main process for ${ms / 1000}s`;
+        }
+        case 'main-menu': {
+            // A native context menu open for 8 s: waiting on the user, not a hang.
+            if (!ctx.window || ctx.window.isDestroyed()) {
+                return 'no window to open the menu on';
+            }
+            const window = ctx.window;
+            const menu = Menu.buildFromTemplate([{ label: 'Copy' }, { label: 'Paste' }]);
+            menu.popup({ window, callback: () => ctx.log('menu closed') });
+            setTimeout(() => menu.closePopup(window), 8_000);
+            return 'opened a context menu for 8s';
+        }
         case 'main-hang-native':
             // Blocked outside JavaScript: the stack is read when main runs JavaScript again.
             setTimeout(() => waitOnChildProcess(8_000), 10);

@@ -9,6 +9,22 @@ export const MAIN_HANG_REPORT_INTERVAL_MS = 60_000;
 
 export const MAIN_HANG_ERROR_NAME = 'MainProcessUnresponsive';
 
+/** Tuning BugSplat picks for `experimentalHangDetection` (not user options). */
+export interface HangSettings {
+    /** How long main's event loop must stop answering before it counts as a hang. */
+    thresholdMs: number;
+    /** With `reportWithoutStack`, how long to wait for a stack before posting without one. */
+    stackTimeoutMs: number;
+    /** Post when no stack can be read (main stuck in a native call that never returns). */
+    reportWithoutStack: boolean;
+}
+
+export const DEFAULT_HANG_SETTINGS: Readonly<HangSettings> = {
+    thresholdMs: 5000,
+    stackTimeoutMs: 3000,
+    reportWithoutStack: false,
+};
+
 /**
  * - `collected`: main was running JavaScript; the stack shows where.
  * - `collected-on-resume`: main was blocked outside JavaScript (a native call such as
@@ -42,6 +58,13 @@ export interface WatchdogConfig {
     version: string;
     sdkVersion: string;
     identity: IdentitySnapshot;
+    /**
+     * Whether the worker may post a report itself while main is stuck. `false` when the app set
+     * `beforePost` or a non-default `transport`: those only run on main, so the worker writes the
+     * report to `pendingPath` instead and main posts it once it runs again (or at the next launch).
+     */
+    workerMayPost: boolean;
+    pendingPath: string;
 }
 
 /** A hang the worker found, ready to post. */
@@ -55,6 +78,7 @@ export interface MainHangReport {
 export type WorkerToMain =
     | { type: 'ping'; seq: number }
     | { type: 'report'; report: MainHangReport }
+    | { type: 'pending' }
     | { type: 'log'; level: 'log' | 'warn' | 'error'; message: string };
 
 export type MainToWorker =
@@ -211,9 +235,61 @@ export function toMainHangError(report: MainHangReport): Error {
 }
 
 /** Context attributes for a main-process hang report. */
+/**
+ * Who posted a report: `main` (main answered within the handoff window), `watchdog` (the worker,
+ * while main was stuck), `pending` (main, from the pending file, after it recovered) or
+ * `next-launch` (main, from the pending file, at the next `init()` after the app was killed).
+ */
+export type PostedFrom = 'main' | 'watchdog' | 'pending' | 'next-launch';
+
+/** How long the worker waits for main to answer again before it delivers the report another way. */
+export const HANDOFF_MS = 1000;
+
+/** How the worker delivers a finished report. */
+export function chooseDelivery(
+    recovered: boolean,
+    workerMayPost: boolean,
+): 'main' | 'watchdog' | 'pending' {
+    if (recovered) {
+        return 'main';
+    }
+    return workerMayPost ? 'watchdog' : 'pending';
+}
+
+/** Contents of the pending-report file. */
+export function serializePendingHang(report: MainHangReport): string {
+    return JSON.stringify({ format: 1, report });
+}
+
+/** Parse the pending-report file; `null` when it is not one. */
+export function parsePendingHang(text: string): MainHangReport | null {
+    try {
+        const parsed = JSON.parse(text) as { format?: unknown; report?: Partial<MainHangReport> };
+        const report = parsed?.report;
+        if (
+            parsed?.format !== 1 ||
+            !report ||
+            typeof report.message !== 'string' ||
+            typeof report.stack !== 'string' ||
+            typeof report.stallMs !== 'number' ||
+            typeof report.stackStatus !== 'string'
+        ) {
+            return null;
+        }
+        return {
+            message: report.message,
+            stack: report.stack,
+            stallMs: report.stallMs,
+            stackStatus: report.stackStatus,
+        };
+    } catch {
+        return null;
+    }
+}
+
 export function mainHangAttributes(
     report: MainHangReport,
-    postedFrom: 'main' | 'watchdog',
+    postedFrom: PostedFrom,
 ): Record<string, string> {
     return {
         'bugsplat.reason': 'unresponsive',
