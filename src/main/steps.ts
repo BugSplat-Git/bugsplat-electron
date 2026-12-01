@@ -72,7 +72,7 @@ export function defaultSteps(): InitStep[] {
                 if (client.enabled) {
                     void postPendingHang(client, defaultPendingHangPath(), 'next-launch', logger);
                 }
-                if (options.experimentalHangDetection) {
+                if (options.experimentalMainProcessHangs) {
                     installMainUnresponsive(client, logger);
                 }
             },

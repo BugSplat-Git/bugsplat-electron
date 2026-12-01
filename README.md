@@ -125,7 +125,7 @@ That's it. Throw an error in either process, or call `process.crash()`, and the 
 
 `unresponsive`: `collectStack` (`true`), `stackTimeoutMs` (`3000`), `enableFeature` (`true`, adds `DocumentPolicyIncludeJSCallStacksInCrashReports` to `--enable-features`), `injectDocumentPolicyHeader` (`false`), `reportWithoutStack` (`true`).
 
-`experimentalHangDetection` (`boolean`, default `false`): experimental hang detection: main-process hangs (and, with #22, minidumps of renderers hung in native code). See [Experimental hang detection](#experimental-hang-detection).
+`experimentalMainProcessHangs` (`boolean`, default `false`): experimental reports of main-process hangs. See [Main-process hangs (experimental)](#main-process-hangs-experimental).
 
 The client returned by `init()` (also available through `getClient()`):
 
@@ -160,9 +160,9 @@ The renderer client (`init()` / `getClient()` from `@bugsplat/electron/renderer`
 
 `crashed` and `oom` renderer exits already produce a minidump, so they don't create a second JavaScript report by default; `processGone: { renderer: 'all' }` changes that. `killed`, `memory-eviction` and `clean-exit` are never reported unless listed explicitly.
 
-### Experimental hang detection
+### Main-process hangs (experimental)
 
-`experimentalHangDetection: true` turns on experimental hang detection: main-process hangs (and, with #22, minidumps of renderers hung in native code). Hang detection is off by default and has no other settings.
+`experimentalMainProcessHangs: true` turns on experimental reports of main-process hangs. The option is off by default and has no other settings.
 
 **Main-process hangs.** When the main process blocks, every window freezes and main can't report its own hang. A watchdog on a Node worker thread pings main. When main hasn't answered for 5 seconds, the watchdog pauses it with the inspector (`connectToMainThread()` and `Debugger.pause`), reads its JavaScript stack and resumes it. The result is a `MainProcessUnresponsive` report (`bugsplat.origin: main.unresponsive`) whose stack is main's stack. There is at most one report per stall and one per minute.
 

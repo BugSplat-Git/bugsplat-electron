@@ -47,7 +47,7 @@ const bugsplat = init({
     },
     transport: process.env.BUGSPLAT_E2E_TRANSPORT === 'net' ? 'net' : 'node',
     // Experimental: report main-process hangs with main's JavaScript stack.
-    experimentalHangDetection: true,
+    experimentalMainProcessHangs: true,
     // e2e: prove main-process hang reports go through beforePost when one is set.
     beforePost:
         process.env.BUGSPLAT_E2E_BEFORE_POST === '1'

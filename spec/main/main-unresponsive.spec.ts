@@ -187,13 +187,13 @@ describe('stack helpers', () => {
     });
 });
 
-describe('resolveOptions experimentalHangDetection', () => {
+describe('resolveOptions experimentalMainProcessHangs', () => {
     const defaults = { appName: 'a', appVersion: '1' };
 
     it('is off unless the app opts in', () => {
         const resolve = (value?: boolean) =>
-            resolveOptions({ database: 'd', experimentalHangDetection: value }, defaults)
-                .experimentalHangDetection;
+            resolveOptions({ database: 'd', experimentalMainProcessHangs: value }, defaults)
+                .experimentalMainProcessHangs;
         expect(resolve()).toBe(false);
         expect(resolve(false)).toBe(false);
         expect(resolve(true)).toBe(true);

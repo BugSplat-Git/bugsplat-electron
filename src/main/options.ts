@@ -165,10 +165,10 @@ export interface BugSplatElectronOptions {
     /** Renderer hang reports. `false` disables. */
     unresponsive?: false | UnresponsiveOptions;
     /**
-     * Experimental hang detection. Default `false`. Reports main-process hangs with main's
-     * JavaScript stack (watchdog worker thread + inspector).
+     * Experimental main-process hang reports. Default `false`. Reports main-process hangs with
+     * main's JavaScript stack (watchdog worker thread + inspector).
      */
-    experimentalHangDetection?: boolean;
+    experimentalMainProcessHangs?: boolean;
     transport?: TransportOption;
     /** Single interception point for every report. Return `null` to drop it. */
     beforePost?: BeforePostHook;
@@ -208,7 +208,7 @@ export interface ResolvedOptions {
     renderer: Required<RendererCaptureOptions>;
     processGone: { renderer: false | GoneReason[]; child: false | GoneReason[] };
     unresponsive: false | Required<UnresponsiveOptions>;
-    experimentalHangDetection: boolean;
+    experimentalMainProcessHangs: boolean;
     transport: TransportOption;
     beforePost?: BeforePostHook;
     trustSender?: TrustSender;
@@ -304,7 +304,7 @@ export function resolveOptions(
             child: resolveGoneReasons(options.processGone?.child, native !== false),
         },
         unresponsive,
-        experimentalHangDetection: options.experimentalHangDetection === true,
+        experimentalMainProcessHangs: options.experimentalMainProcessHangs === true,
         transport: options.transport ?? 'node',
         beforePost: options.beforePost,
         trustSender: options.trustSender,

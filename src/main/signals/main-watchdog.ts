@@ -9,7 +9,7 @@ export const MAIN_HANG_REPORT_INTERVAL_MS = 60_000;
 
 export const MAIN_HANG_ERROR_NAME = 'MainProcessUnresponsive';
 
-/** Tuning BugSplat picks for `experimentalHangDetection` (not user options). */
+/** Tuning BugSplat picks for `experimentalMainProcessHangs` (not user options). */
 export interface HangSettings {
     /** How long main's event loop must stop answering before it counts as a hang. */
     thresholdMs: number;

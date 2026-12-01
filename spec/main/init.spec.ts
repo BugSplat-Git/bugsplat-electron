@@ -127,7 +127,7 @@ describe('init', () => {
         expect(notBundled(off)).toBe(false);
         resetForTests();
         const on = logger();
-        init({ database: 'fred', main: quiet, logger: on, experimentalHangDetection: true });
+        init({ database: 'fred', main: quiet, logger: on, experimentalMainProcessHangs: true });
         expect(notBundled(on)).toBe(true);
     });
 });
