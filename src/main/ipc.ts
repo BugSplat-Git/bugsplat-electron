@@ -87,16 +87,19 @@ function sanitizeAttachments(value: unknown): BugSplatAttachment[] {
     return attachments;
 }
 
-function sanitizeSerializedError(value: unknown): SerializedError | null {
+function sanitizeSerializedError(value: unknown, depth = 0): SerializedError | null {
     if (!isRecord(value) || typeof value.message !== 'string') {
         return null;
     }
+    const message = truncateUtf8(value.message, LIMITS.messageBytes);
     const error: SerializedError = {
         name: optionalString(value.name, 256) || 'Error',
-        message: truncateUtf8(value.message, LIMITS.messageBytes),
-        stack: optionalString(value.stack, LIMITS.stackBytes) || `Error: ${value.message}`,
+        message,
+        stack: optionalString(value.stack, LIMITS.stackBytes) || `Error: ${message}`,
     };
-    const cause = sanitizeSerializedError(value.cause);
+    // The renderer stops at LIMITS.causeDepth; a sender that doesn't must not overflow the stack.
+    const cause =
+        depth < LIMITS.causeDepth ? sanitizeSerializedError(value.cause, depth + 1) : null;
     if (cause) {
         error.cause = cause;
     }

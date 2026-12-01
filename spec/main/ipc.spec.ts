@@ -6,7 +6,7 @@ import {
     validatePostRequest,
 } from '../../src/main/ipc';
 import { emptyIdentity } from '../../src/shared/identity';
-import { CHANNELS, PROTOCOL_VERSION, type HelloResponse } from '../../src/shared/protocol';
+import { CHANNELS, LIMITS, PROTOCOL_VERSION, type HelloResponse } from '../../src/shared/protocol';
 import { createTestClient, postedExceptions } from '../helpers/client';
 
 type Handler = (event: unknown, payload: unknown) => unknown;
@@ -270,6 +270,29 @@ describe('installIpc', () => {
         expect(ipcMain.removeHandler).toHaveBeenCalledWith(CHANNELS.post);
         expect(ipcMain.removeHandler).toHaveBeenCalledWith(CHANNELS.update);
         expect(ipcMain.removeListener).toHaveBeenCalledWith(CHANNELS.hello, expect.any(Function));
+    });
+});
+
+describe('validatePostRequest causes', () => {
+    it('keeps at most LIMITS.causeDepth causes, even for a cyclic chain', () => {
+        const error: Record<string, unknown> = { message: 'top', stack: 'Error: top' };
+        error.cause = error;
+        const request = validatePostRequest({ ...validRequest(), error })!;
+        let depth = 0;
+        for (let cause = request.error?.cause; cause; cause = cause.cause) {
+            depth += 1;
+        }
+        expect(depth).toBe(LIMITS.causeDepth);
+    });
+
+    it('builds the fallback stack from the truncated message', () => {
+        const request = validatePostRequest({
+            ...validRequest(),
+            error: { message: 'm'.repeat(LIMITS.messageBytes * 4) },
+        })!;
+        expect(request.error!.stack.length).toBeLessThanOrEqual(
+            LIMITS.messageBytes + 'Error: '.length,
+        );
     });
 });
 
