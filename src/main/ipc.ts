@@ -8,7 +8,7 @@ import {
     type WebContents,
 } from 'electron';
 import { emptyIdentity, type IdentityPatch, type IdentitySnapshot } from '../shared/identity';
-import type { Logger } from '../shared/logger';
+import { OnceLogger, type Logger } from '../shared/logger';
 import {
     CHANNELS,
     LIMITS,
@@ -164,14 +164,15 @@ export function validateIdentityPatch(raw: unknown): IdentityPatch | null {
     if (isRecord(raw.attributes)) {
         const attributes: Record<string, string | null> = {};
         for (const [key, value] of Object.entries(raw.attributes).slice(0, LIMITS.maxAttributes)) {
+            const name = truncateUtf8(key, 256);
             if (value === null) {
-                attributes[key] = null;
+                attributes[name] = null;
             } else if (
                 typeof value === 'string' ||
                 typeof value === 'number' ||
                 typeof value === 'boolean'
             ) {
-                attributes[key] = truncateUtf8(String(value), LIMITS.attributeValueBytes);
+                attributes[name] = truncateUtf8(String(value), LIMITS.attributeValueBytes);
             }
         }
         patch.attributes = attributes;
@@ -302,6 +303,24 @@ export function installIpc(
     const options = client.resolvedOptions;
     const trust = options.trustSender ?? trustTopLevelFrames;
     const limiter = new KeyedRateLimiter(5, 1);
+    const updateLimiter = new KeyedRateLimiter(20, 5);
+    const once = new OnceLogger(logger);
+    const watched = new Set<string>();
+    // One bucket per webContents in each limiter; drop them when it goes away.
+    const limitKey = (sender: WebContents | undefined): string => {
+        const id = String(safe(() => sender?.id) ?? 'unknown');
+        if (sender && !watched.has(id)) {
+            watched.add(id);
+            safe(() =>
+                sender.once('destroyed', () => {
+                    watched.delete(id);
+                    limiter.forget(id);
+                    updateLimiter.forget(id);
+                }),
+            );
+        }
+        return id;
+    };
     const config = buildBridgeConfig(options, client.sdkVersion);
     // webContents whose latest page passed `trust` when it said hello.
     const trustedContents = new WeakSet<WebContents>();
@@ -345,8 +364,7 @@ export function installIpc(
             if (!request) {
                 return { error: 'invalid request', response: null };
             }
-            const senderId = String(safe(() => event.sender.id) ?? 'unknown');
-            if (!limiter.take(senderId)) {
+            if (!limiter.take(limitKey(safe(() => event.sender)))) {
                 return { error: 'rate limited', response: null };
             }
             const contextAttributes = senderContext(
@@ -379,6 +397,13 @@ export function installIpc(
     const onUpdate = async (event: IpcMainInvokeEvent, raw: unknown): Promise<void> => {
         try {
             if (!trust(event)) {
+                return;
+            }
+            if (!updateLimiter.take(limitKey(safe(() => event.sender)))) {
+                once.warnOnce(
+                    'update-rate-limited',
+                    'a renderer is changing the identity too often; some changes were dropped',
+                );
                 return;
             }
             const patch = validateIdentityPatch(raw);

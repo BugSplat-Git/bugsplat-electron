@@ -77,4 +77,19 @@ describe('IdentityStore', () => {
         });
         expect(store.get()).toMatchObject({ appKey: '123', attributes: { n: '4' } });
     });
+
+    it('stops adding attributes at the limit but still changes and removes existing ones', () => {
+        const log = logger();
+        const store = new IdentityStore(undefined, log);
+        const many = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`k${i}`, 'v']));
+        store.apply({ attributes: many });
+        expect(Object.keys(store.get().attributes)).toHaveLength(256);
+        expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('256 attributes'));
+        store.apply({ attributes: { k0: 'changed', k299: 'new' } });
+        expect(store.get().attributes.k0).toBe('changed');
+        expect(store.get().attributes.k299).toBeUndefined();
+        store.apply({ attributes: { k1: null } });
+        store.apply({ attributes: { k299: 'fits now' } });
+        expect(store.get().attributes.k299).toBe('fits now');
+    });
 });

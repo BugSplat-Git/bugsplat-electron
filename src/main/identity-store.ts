@@ -11,6 +11,7 @@ import {
     type IdentitySnapshot,
 } from '../shared/identity';
 import { OnceLogger, type Logger } from '../shared/logger';
+import { LIMITS } from '../shared/protocol';
 import { truncateUtf8, utf8ByteLength } from '../shared/text';
 
 type Listener = (snapshot: IdentitySnapshot) => void;
@@ -77,6 +78,16 @@ export class IdentityStore {
                 }
                 if (value === null || value === undefined) {
                     delete attributes[key];
+                    continue;
+                }
+                if (
+                    !(key in attributes) &&
+                    Object.keys(attributes).length >= LIMITS.maxIdentityAttributes
+                ) {
+                    this.once.warnOnce(
+                        'attribute-limit',
+                        `the identity holds ${LIMITS.maxIdentityAttributes} attributes, the most it keeps; new attributes are ignored`,
+                    );
                     continue;
                 }
                 if (!isNativeKeyAllowed(key)) {

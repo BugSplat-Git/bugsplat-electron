@@ -224,6 +224,46 @@ describe('installIpc', () => {
         expect(window.send).toHaveBeenCalledTimes(1);
     });
 
+    it('rate-limits identity updates per window and truncates attribute names', async () => {
+        const { handlers, event, store, logger } = setup();
+        for (let i = 0; i < 30; i++) {
+            await handlers.get(CHANNELS.update)!(event(), { attributes: { [`k${i}`]: 'v' } });
+        }
+        expect(Object.keys(store.get().attributes)).toHaveLength(20);
+        expect(logger.warn).toHaveBeenCalledWith(
+            '[bugsplat]',
+            expect.stringContaining('too often'),
+        );
+
+        const other = setup();
+        await other.handlers.get(CHANNELS.update)!(other.event(), {
+            attributes: { ['n'.repeat(1000)]: 'v' },
+        });
+        expect(Object.keys(other.store.get().attributes)[0]).toHaveLength(256);
+    });
+
+    it("drops a window's rate-limit buckets when it is destroyed", async () => {
+        const { handlers, event } = setup();
+        const destroyed = new Map<string, () => void>();
+        const sender = {
+            id: 42,
+            getURL: () => 'app://index.html',
+            getTitle: () => 'Title',
+            getType: () => 'window',
+            getOSProcessId: () => 1,
+            once: vi.fn((name: string, listener: () => void) => destroyed.set(name, listener)),
+        };
+        for (let i = 0; i < 6; i++) {
+            await handlers.get(CHANNELS.post)!(event({ sender }), validRequest());
+        }
+        const limited = await handlers.get(CHANNELS.post)!(event({ sender }), validRequest());
+        expect(limited).toEqual({ error: 'rate limited', response: null });
+        expect(sender.once).toHaveBeenCalledTimes(1);
+        destroyed.get('destroyed')!();
+        const again = await handlers.get(CHANNELS.post)!(event({ sender }), validRequest());
+        expect(again).not.toEqual({ error: 'rate limited', response: null });
+    });
+
     it('disposes handlers', () => {
         const { dispose, ipcMain } = setup();
         dispose();
