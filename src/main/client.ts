@@ -30,6 +30,8 @@ export interface ReportInput {
      * earlier run). `beforePost` and the transport still apply.
      */
     target?: { database: string; application: string; version: string };
+    /** Use this identity instead of the current one (a report saved by an earlier run). */
+    identity?: IdentitySnapshot;
 }
 
 export interface ClientDeps {
@@ -190,7 +192,7 @@ export class BugSplatElectron extends BugSplat {
                 error: input.error,
                 title: input.title,
                 options: mergeReportOptions(
-                    this.deps.store.get(),
+                    input.identity ?? this.deps.store.get(),
                     this.deps.sdkVersion,
                     contextAttributes,
                     options,

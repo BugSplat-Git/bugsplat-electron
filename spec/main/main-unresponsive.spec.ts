@@ -509,6 +509,35 @@ describe('postPendingHang (next launch)', () => {
         });
     });
 
+    it('replaces the current identity with the saved one: no fallback, no leftovers, notes kept', async () => {
+        const { client, lastBody, store } = createTestClient();
+        store.apply({
+            appKey: 'new-key',
+            user: 'New User',
+            email: 'new@bugsplat.com',
+            attributes: { plan: 'new', session: 'current-only' },
+        });
+        const anonymous = savedSession({
+            identity: {
+                seq: 1,
+                appKey: '',
+                user: '',
+                email: '',
+                description: '',
+                notes: 'saved notes',
+                attributes: { plan: 'old' },
+            },
+        });
+        await postPendingHang(client, pendingFile(hang(anonymous)), 'next-launch', client.logger);
+        const body = lastBody();
+        expect(field(body, 'appKey')).toBe('');
+        expect(field(body, 'user')).toBe('');
+        expect(field(body, 'email')).toBe('');
+        const attributes = JSON.parse(field(body, 'attributes')) as Record<string, string>;
+        expect(attributes).toMatchObject({ plan: 'old', notes: 'saved notes' });
+        expect(attributes.session).toBeUndefined();
+    });
+
     it('uses the saved version when the app was updated between launches', async () => {
         const { client, lastBody } = createTestClient({ version: '2.0.0' });
         const path = pendingFile(hang(savedSession({ version: '1.0.0' })));

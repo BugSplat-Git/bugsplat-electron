@@ -108,13 +108,9 @@ export async function postPendingHang(
                 origin: 'main.unresponsive',
                 error: toMainHangError(report),
                 contextAttributes: mainHangAttributes(report, postedFrom),
-                options: {
-                    appKey: session.identity.appKey || undefined,
-                    user: session.identity.user || undefined,
-                    email: session.identity.email || undefined,
-                    description: session.identity.description || undefined,
-                    attributes: { ...session.identity.attributes },
-                },
+                // The saved snapshot replaces the current identity entirely: an anonymous hang
+                // must not be attributed to whoever is signed in now.
+                identity: session.identity,
                 target: {
                     database: session.database,
                     application: session.application,
