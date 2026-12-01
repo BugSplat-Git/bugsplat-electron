@@ -247,7 +247,11 @@ describe('wrapSyncDialogs', () => {
 
 class FakeWorker extends EventEmitter implements WatchdogWorker {
     sent: MainToWorker[] = [];
-    unref = vi.fn();
+    /** 'message' listeners attached when unref() ran (adding one later refs the port again). */
+    listenersAtUnref = -1;
+    unref = vi.fn(() => {
+        this.listenersAtUnref = this.listenerCount('message');
+    });
     terminate = vi.fn(async () => 0);
     postMessage(message: MainToWorker): void {
         this.sent.push(message);
@@ -293,6 +297,7 @@ describe('installMainUnresponsive', () => {
     it('starts an unref’d worker with the identity and reporting config', () => {
         const { createWorker, worker } = setup();
         expect(worker.unref).toHaveBeenCalled();
+        expect(worker.listenersAtUnref).toBe(1);
         const [source, workerConfig] = createWorker.mock.calls[0];
         expect(source).toBe('worker source');
         expect(workerConfig).toMatchObject({

@@ -182,8 +182,6 @@ export function installMainUnresponsive(
         logger.warn('main-process hang detection is unavailable: cannot start a worker', error);
         return () => undefined;
     }
-    // Never keep the app alive for the watchdog.
-    worker.unref();
 
     let stopped = false;
     const send = (message: MainToWorker): void => {
@@ -208,6 +206,9 @@ export function installMainUnresponsive(
         }
     });
     worker.on('error', (error) => logger.error('main-process hang watchdog failed', error));
+    // Never keep the app alive for the watchdog. This must come after the listeners: adding the
+    // first 'message' listener refs the worker's port again.
+    worker.unref();
 
     const unsubscribe = client.store.subscribe((identity) => send({ type: 'identity', identity }));
     const restoreDialogs = wrapSyncDialogs(deps.dialog, (delta) => send({ type: 'modal', delta }));
