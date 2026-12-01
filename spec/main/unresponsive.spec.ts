@@ -88,12 +88,22 @@ function fakeContents(stack: () => Promise<string | void>) {
 /** A renderer stuck outside JavaScript: Electron's stack collection never settles. */
 const hungInNativeCode = () => fakeContents(() => new Promise<string>(() => undefined));
 
+/** First hang outside JavaScript, every later one with a JS stack. */
+const nativeHangThenJsHang = () => {
+    let calls = 0;
+    return fakeContents(() =>
+        calls++ === 0 ? new Promise<string>(() => undefined) : Promise.resolve('at hot (x.js:1:1)'),
+    );
+};
+
 function setup(
     overrides = {},
     contents = fakeContents(async () => 'at hot (x.js:1:1)'),
     isMasBuild = false,
+    nativeStarted = true,
 ) {
     const test = createTestClient();
+    test.client.nativeStarted = nativeStarted;
     const report = vi
         .spyOn(test.client, 'report')
         .mockResolvedValue({ error: null, response: null, original: '' } as never);
@@ -246,6 +256,66 @@ describe('installUnresponsive', () => {
             contents.emit('responsive');
             await flush();
             expect(contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
+        });
+
+        it('leaves a renderer that recovered and hung again while the first stack was collected', async () => {
+            const { contents, report } = setup(
+                { crashRendererWithoutStack: true },
+                nativeHangThenJsHang(),
+            );
+            contents.emit('unresponsive');
+            contents.emit('responsive');
+            contents.emit('unresponsive');
+            await flush();
+            expect(
+                report.mock.calls.map(
+                    (call) => call[0].contextAttributes?.['bugsplat.stackStatus'],
+                ),
+            ).toEqual(['collected', 'timeout']);
+            expect(contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
+        });
+
+        it('leaves a renderer that recovered and hung again while the first report was posted', async () => {
+            const { contents, report, advance } = setup(
+                { crashRendererWithoutStack: true },
+                nativeHangThenJsHang(),
+            );
+            let finishFirstReport: () => void = () => undefined;
+            report.mockImplementationOnce(
+                () =>
+                    new Promise((resolve) => {
+                        finishFirstReport = () =>
+                            resolve({ error: null, response: null, original: '' } as never);
+                    }),
+            );
+            contents.emit('unresponsive');
+            await flush();
+            expect(report).toHaveBeenCalledTimes(1);
+            contents.emit('responsive');
+            // Past the one-report-per-minute limit, so the second hang is reported too.
+            advance(61_000);
+            contents.emit('unresponsive');
+            await flush();
+            finishFirstReport();
+            await flush();
+            expect(report).toHaveBeenCalledTimes(2);
+            expect(contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
+        });
+
+        it('leaves the renderer running when native crash reporting is not running', async () => {
+            const { contents, logger } = setup(
+                { crashRendererWithoutStack: true },
+                hungInNativeCode(),
+                false,
+                false,
+            );
+            contents.emit('unresponsive');
+            await flush();
+            expect(contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
+            expect(logger.warn).toHaveBeenCalledWith(
+                '[bugsplat]',
+                expect.stringContaining('native crash reporting is not running'),
+            );
         });
 
         it('leaves the renderer running in Mac App Store builds, which cannot write the dump', async () => {

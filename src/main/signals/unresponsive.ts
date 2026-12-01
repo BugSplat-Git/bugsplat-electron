@@ -108,12 +108,15 @@ export function installUnresponsive(
     const once = new OnceLogger(logger);
 
     const track = (contents: WebContents): void => {
-        const state = { hanging: false, lastReportAt: Number.NEGATIVE_INFINITY };
+        // `generation` changes whenever the renderer recovers, so a handler still collecting or
+        // reporting an earlier hang can tell that the hang it saw is over.
+        const state = { hanging: false, generation: 0, lastReportAt: Number.NEGATIVE_INFINITY };
         const onUnresponsive = async (): Promise<void> => {
             if (state.hanging) {
                 return;
             }
             state.hanging = true;
+            const generation = state.generation;
             if (deps.now() - state.lastReportAt < HANG_REPORT_INTERVAL_MS) {
                 return;
             }
@@ -145,7 +148,7 @@ export function installUnresponsive(
                     });
                 }
                 if (collected.status !== 'collected' && options.crashRendererWithoutStack) {
-                    crashHungRenderer();
+                    crashHungRenderer(generation);
                 }
             } catch (error) {
                 logger.error('unresponsive handler failed', error);
@@ -154,7 +157,19 @@ export function installUnresponsive(
         // No JS ran, so only a native dump shows where the renderer is stuck. Electron writes one
         // on macOS and Windows before ending the renderer; on Linux it makes the renderer crash on
         // its IO thread instead.
-        const crashHungRenderer = (): void => {
+        const crashHungRenderer = (generation: number): void => {
+            // The renderer recovered while the stack was collected or the report was posted, and
+            // may already be in a new hang, which its own handler takes care of.
+            if (state.generation !== generation || !state.hanging || contents.isDestroyed()) {
+                return;
+            }
+            if (!client.nativeStarted) {
+                once.warnOnce(
+                    'crash-renderer-no-native',
+                    'unresponsive.crashRendererWithoutStack: native crash reporting is not running, so no minidump would be written; the hung renderer was left running',
+                );
+                return;
+            }
             if (deps.isMasBuild()) {
                 once.warnOnce(
                     'crash-renderer-mas',
@@ -162,15 +177,12 @@ export function installUnresponsive(
                 );
                 return;
             }
-            // `responsive` fired while the stack was collected or the report was posted.
-            if (!state.hanging || contents.isDestroyed()) {
-                return;
-            }
             logger.warn('ending a renderer that is hung outside JavaScript to capture a minidump');
             contents.forcefullyCrashRenderer();
         };
         const onResponsive = (): void => {
             state.hanging = false;
+            state.generation += 1;
         };
         contents.on('unresponsive', () => void onUnresponsive());
         contents.on('responsive', onResponsive);
