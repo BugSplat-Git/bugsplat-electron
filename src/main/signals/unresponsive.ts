@@ -1,8 +1,6 @@
-import { BrowserWindow, app, session, type Session, type WebContents } from 'electron';
+import { BrowserWindow, app, type WebContents } from 'electron';
 import { OnceLogger, type Logger } from '../../shared/logger';
-import { withJsCallStackPolicy } from '../features';
 import type { BugSplatElectron } from '../client';
-import type { UnresponsiveOptions } from '../options';
 import {
     describeWebContents,
     trackWebContents,
@@ -16,6 +14,16 @@ export const NOT_OPTED_IN_PREFIX = 'Website owner has not opted in';
 
 /** Minimum time between two hang reports for the same webContents. */
 export const HANG_REPORT_INTERVAL_MS = 60_000;
+
+/** How long to wait for a hung page's JavaScript stack. The call never settles when no JS runs. */
+export const STACK_TIMEOUT_MS = 3000;
+
+export interface HangReportOptions {
+    /** End renderers hung outside JavaScript to get a minidump (`experimentalNativeRendererHangs`). */
+    endHungRenderers: boolean;
+    /** Defaults to `STACK_TIMEOUT_MS`; tests shorten it. */
+    stackTimeoutMs?: number;
+}
 
 export interface FrameLike {
     collectJavaScriptCallStack?: () => Promise<string | void>;
@@ -70,16 +78,10 @@ export function formatCollectedStack(stack: string): string {
         .join('\n');
 }
 
-export function buildHangError(
-    message: string,
-    collected: { stack?: string; status: StackStatus },
-): Error {
+export function buildHangError(message: string, stack: string): Error {
     const error = new Error(message);
     error.name = 'RendererUnresponsive';
-    error.stack =
-        collected.status === 'collected' && collected.stack
-            ? `${error.name}: ${message}\n${formatCollectedStack(collected.stack)}`
-            : `${error.name}: ${message}\n    at unresponsive.${collected.status} (electron)`;
+    error.stack = `${error.name}: ${message}\n${formatCollectedStack(stack)}`;
     return error;
 }
 
@@ -98,10 +100,13 @@ const defaultDeps = (): UnresponsiveDeps => ({
     isMasBuild: () => process.mas === true,
 });
 
-/** Report renderer hangs (`unresponsive`), with the JS call stack when Electron can collect it. */
+/**
+ * Report renderer hangs (`unresponsive`) whose JavaScript stack Electron can collect. With
+ * `endHungRenderers`, a renderer hung outside JavaScript is ended so Crashpad writes a minidump.
+ */
 export function installUnresponsive(
     client: BugSplatElectron,
-    options: Required<UnresponsiveOptions>,
+    options: HangReportOptions,
     logger: Logger,
     deps: UnresponsiveDeps = { ...defaultDeps(), existing: () => [] },
 ): () => void {
@@ -121,16 +126,11 @@ export function installUnresponsive(
                 return;
             }
             try {
-                const collected = options.collectStack
-                    ? await collectStack(contents.mainFrame as FrameLike, options.stackTimeoutMs)
-                    : { status: 'unavailable' as const };
-                if (collected.status === 'not-opted-in') {
-                    once.warnOnce(
-                        'not-opted-in',
-                        'hang call stacks are unavailable: the page was not served with "Document-Policy: include-js-call-stacks-in-crash-reports" (use withJsCallStackPolicy() in your protocol.handle() responses; file:// pages cannot opt in)',
-                    );
-                }
-                if (collected.status === 'collected' || options.reportWithoutStack) {
+                const collected = await collectStack(
+                    contents.mainFrame as FrameLike,
+                    options.stackTimeoutMs ?? STACK_TIMEOUT_MS,
+                );
+                if (collected.status === 'collected' && collected.stack) {
                     const context = describeWebContents(contents, deps.isVisible);
                     const target =
                         context['bugsplat.title'] || context['bugsplat.url'] || 'renderer';
@@ -138,19 +138,27 @@ export function installUnresponsive(
                     await client.report({
                         kind: 'crash',
                         origin: 'unresponsive',
-                        error: buildHangError(`Renderer unresponsive: ${target}`, collected),
+                        error: buildHangError(`Renderer unresponsive: ${target}`, collected.stack),
                         contextAttributes: {
                             'bugsplat.processType': 'renderer',
                             'bugsplat.reason': 'unresponsive',
-                            'bugsplat.stackStatus': collected.status,
                             ...context,
                         },
                     });
+                    return;
+                }
+                // A hang report without a stack can't be grouped or acted on, so none is sent.
+                if (collected.status === 'not-opted-in') {
+                    once.warnOnce(
+                        'not-opted-in',
+                        'a renderer hang was not reported because the page has no JavaScript call stack: serve your UI from a custom protocol such as app:// and wrap its responses with withJsCallStackPolicy() (file:// pages cannot opt in)',
+                    );
                 }
                 // Only a timeout means no JavaScript is running. A page that hasn't opted in to
                 // call stacks (every loadFile() page among them) may well be hung in JavaScript,
                 // and a dump of that shows V8's internals, not the hang.
-                if (collected.status === 'timeout' && options.crashRendererWithoutStack) {
+                if (collected.status === 'timeout' && options.endHungRenderers) {
+                    state.lastReportAt = deps.now();
                     crashHungRenderer(generation);
                 }
             } catch (error) {
@@ -169,14 +177,14 @@ export function installUnresponsive(
             if (!client.nativeStarted) {
                 once.warnOnce(
                     'crash-renderer-no-native',
-                    'unresponsive.crashRendererWithoutStack: native crash reporting is not running, so no minidump would be written; the hung renderer was left running',
+                    'experimentalNativeRendererHangs: native crash reporting is not running, so no minidump would be written; the hung renderer was left running',
                 );
                 return;
             }
             if (deps.isMasBuild()) {
                 once.warnOnce(
                     'crash-renderer-mas',
-                    'unresponsive.crashRendererWithoutStack: Mac App Store builds cannot write a dump of a hung renderer, so it was left running',
+                    'experimentalNativeRendererHangs: Mac App Store builds cannot write a dump of a hung renderer, so it was left running',
                 );
                 return;
             }
@@ -195,43 +203,4 @@ export function installUnresponsive(
     };
 
     return trackWebContents(track, deps);
-}
-
-/**
- * Opt-in: add the Document-Policy header to every document response of a session.
- * Electron only keeps the last `onHeadersReceived` listener per session, so this replaces any
- * listener the app installs on the same session.
- */
-export function injectDocumentPolicyHeader(ses: Session, logger: Logger): void {
-    try {
-        ses.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, (details, callback) => {
-            if (details.resourceType === 'mainFrame' || details.resourceType === 'subFrame') {
-                callback({ responseHeaders: withJsCallStackPolicy(details.responseHeaders ?? {}) });
-                return;
-            }
-            callback({});
-        });
-    } catch (error) {
-        logger.warn('failed to inject the Document-Policy header', error);
-    }
-}
-
-export function installDocumentPolicyInjection(
-    logger: Logger,
-    appRef: Pick<typeof app, 'on' | 'whenReady'> = app,
-    defaultSession: () => Session = () => session.defaultSession,
-): void {
-    logger.warn(
-        'unresponsive.injectDocumentPolicyHeader replaces any webRequest.onHeadersReceived listener your app registers on the same session',
-    );
-    const seen = new WeakSet<Session>();
-    const inject = (ses: Session): void => {
-        if (seen.has(ses)) {
-            return;
-        }
-        seen.add(ses);
-        injectDocumentPolicyHeader(ses, logger);
-    };
-    appRef.on('session-created', inject);
-    void appRef.whenReady().then(() => inject(defaultSession()));
 }

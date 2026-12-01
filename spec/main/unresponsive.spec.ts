@@ -54,21 +54,14 @@ describe('collectStack', () => {
 });
 
 describe('formatCollectedStack / buildHangError', () => {
-    it('normalizes frames and groups hangs without stacks by status', () => {
+    it('normalizes frames', () => {
         expect(formatCollectedStack('at a (x.js:1:1)\n  b (y.js:2:2)\n\n')).toBe(
             '    at a (x.js:1:1)\n    at b (y.js:2:2)',
         );
-        const withStack = buildHangError('Renderer unresponsive: T', {
-            status: 'collected',
-            stack: 'at hot (x.js:1:1)',
-        });
+        const withStack = buildHangError('Renderer unresponsive: T', 'at hot (x.js:1:1)');
         expect(withStack.name).toBe('RendererUnresponsive');
         expect(withStack.stack).toBe(
             'RendererUnresponsive: Renderer unresponsive: T\n    at hot (x.js:1:1)',
-        );
-        const without = buildHangError('Renderer unresponsive: T', { status: 'timeout' });
-        expect(without.stack).toBe(
-            'RendererUnresponsive: Renderer unresponsive: T\n    at unresponsive.timeout (electron)',
         );
     });
 });
@@ -111,15 +104,7 @@ function setup(
     let now = 0;
     installUnresponsive(
         test.client,
-        {
-            collectStack: true,
-            stackTimeoutMs: 10,
-            enableFeature: true,
-            injectDocumentPolicyHeader: false,
-            reportWithoutStack: true,
-            crashRendererWithoutStack: false,
-            ...overrides,
-        },
+        { stackTimeoutMs: 10, endHungRenderers: false, ...overrides },
         test.client.logger,
         {
             app: app as never,
@@ -146,7 +131,6 @@ describe('installUnresponsive', () => {
         );
         expect(input.contextAttributes).toMatchObject({
             'bugsplat.reason': 'unresponsive',
-            'bugsplat.stackStatus': 'collected',
             'bugsplat.url': 'app://page',
             'bugsplat.webContentsId': '9',
         });
@@ -171,64 +155,28 @@ describe('installUnresponsive', () => {
         expect(report).toHaveBeenCalledTimes(1);
     });
 
-    it('reports without a stack by default and warns once about the Document-Policy opt-in', async () => {
+    it('sends no report without a stack, and says how to get one', async () => {
         const { contents, report, logger } = setup(
             {},
             fakeContents(async () => `${NOT_OPTED_IN_PREFIX} for JS call stacks in crash reports`),
         );
         contents.emit('unresponsive');
         await flush();
-        expect(report.mock.calls[0][0].contextAttributes?.['bugsplat.stackStatus']).toBe(
-            'not-opted-in',
-        );
-        expect(report.mock.calls[0][0].error?.stack).toContain(
-            'at unresponsive.not-opted-in (electron)',
-        );
+        expect(report).not.toHaveBeenCalled();
         expect(logger.warn).toHaveBeenCalledWith(
             '[bugsplat]',
-            expect.stringContaining('Document-Policy'),
+            expect.stringContaining('withJsCallStackPolicy()'),
         );
+
+        const native = setup({}, hungInNativeCode());
+        native.contents.emit('unresponsive');
+        await flush();
+        expect(native.report).not.toHaveBeenCalled();
     });
 
-    it('can drop hangs without a stack and skip collection entirely', async () => {
-        const dropped = setup(
-            { reportWithoutStack: false },
-            fakeContents(async () => undefined),
-        );
-        dropped.contents.emit('unresponsive');
-        await flush();
-        expect(dropped.report).not.toHaveBeenCalled();
-
-        const noCollect = setup({ collectStack: false });
-        noCollect.contents.emit('unresponsive');
-        await flush();
-        expect(noCollect.report.mock.calls[0][0].contextAttributes?.['bugsplat.stackStatus']).toBe(
-            'unavailable',
-        );
-    });
-
-    describe('crashRendererWithoutStack', () => {
-        it('reports the hang, then ends a renderer stuck outside JavaScript', async () => {
-            const { contents, report } = setup(
-                { crashRendererWithoutStack: true },
-                hungInNativeCode(),
-            );
-            contents.emit('unresponsive');
-            await flush();
-            expect(report.mock.calls[0][0].contextAttributes?.['bugsplat.stackStatus']).toBe(
-                'timeout',
-            );
-            expect(contents.forcefullyCrashRenderer).toHaveBeenCalledTimes(1);
-            expect(report.mock.invocationCallOrder[0]).toBeLessThan(
-                contents.forcefullyCrashRenderer.mock.invocationCallOrder[0],
-            );
-        });
-
-        it('still ends the renderer when hangs without a stack are not reported', async () => {
-            const { contents, report } = setup(
-                { crashRendererWithoutStack: true, reportWithoutStack: false },
-                hungInNativeCode(),
-            );
+    describe('endHungRenderers', () => {
+        it('ends a renderer stuck outside JavaScript, sending its minidump instead of a report', async () => {
+            const { contents, report } = setup({ endHungRenderers: true }, hungInNativeCode());
             contents.emit('unresponsive');
             await flush();
             expect(report).not.toHaveBeenCalled();
@@ -236,7 +184,7 @@ describe('installUnresponsive', () => {
         });
 
         it('leaves the renderer running when its JS stack was collected', async () => {
-            const { contents, report } = setup({ crashRendererWithoutStack: true });
+            const { contents, report } = setup({ endHungRenderers: true });
             contents.emit('unresponsive');
             await flush();
             expect(report).toHaveBeenCalledTimes(1);
@@ -245,22 +193,20 @@ describe('installUnresponsive', () => {
 
         it('leaves a renderer whose stack could not be collected for another reason', async () => {
             const notOptedIn = setup(
-                { crashRendererWithoutStack: true },
+                { endHungRenderers: true },
                 fakeContents(
                     async () => `${NOT_OPTED_IN_PREFIX} for JS call stacks in crash reports`,
                 ),
             );
             notOptedIn.contents.emit('unresponsive');
-            const notCollected = setup({ crashRendererWithoutStack: true, collectStack: false });
+            const unsupported = fakeContents(async () => 'unused');
+            unsupported.mainFrame = {} as never;
+            const notCollected = setup({ endHungRenderers: true }, unsupported);
             notCollected.contents.emit('unresponsive');
             await flush();
-            expect(
-                notOptedIn.report.mock.calls[0][0].contextAttributes?.['bugsplat.stackStatus'],
-            ).toBe('not-opted-in');
+            expect(notOptedIn.report).not.toHaveBeenCalled();
             expect(notOptedIn.contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
-            expect(
-                notCollected.report.mock.calls[0][0].contextAttributes?.['bugsplat.stackStatus'],
-            ).toBe('unavailable');
+            expect(notCollected.report).not.toHaveBeenCalled();
             expect(notCollected.contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
         });
 
@@ -272,7 +218,7 @@ describe('installUnresponsive', () => {
         });
 
         it('leaves a renderer that recovered while the stack was collected', async () => {
-            const { contents } = setup({ crashRendererWithoutStack: true }, hungInNativeCode());
+            const { contents } = setup({ endHungRenderers: true }, hungInNativeCode());
             contents.emit('unresponsive');
             contents.emit('responsive');
             await flush();
@@ -280,75 +226,19 @@ describe('installUnresponsive', () => {
         });
 
         it('leaves a renderer that recovered and hung again while the first stack was collected', async () => {
-            const { contents, report } = setup(
-                { crashRendererWithoutStack: true },
-                nativeHangThenJsHang(),
-            );
+            const { contents, report } = setup({ endHungRenderers: true }, nativeHangThenJsHang());
             contents.emit('unresponsive');
             contents.emit('responsive');
             contents.emit('unresponsive');
             await flush();
-            expect(
-                report.mock.calls.map(
-                    (call) => call[0].contextAttributes?.['bugsplat.stackStatus'],
-                ),
-            ).toEqual(['collected', 'timeout']);
-            expect(contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
-        });
-
-        it('leaves a renderer that recovered and hung again while the first report was posted', async () => {
-            const { contents, report, advance } = setup(
-                { crashRendererWithoutStack: true },
-                nativeHangThenJsHang(),
-            );
-            let finishFirstReport: () => void = () => undefined;
-            report.mockImplementationOnce(
-                () =>
-                    new Promise((resolve) => {
-                        finishFirstReport = () =>
-                            resolve({ error: null, response: null, original: '' } as never);
-                    }),
-            );
-            contents.emit('unresponsive');
-            await flush();
             expect(report).toHaveBeenCalledTimes(1);
-            contents.emit('responsive');
-            // Past the one-report-per-minute limit, so the second hang is reported too.
-            advance(61_000);
-            contents.emit('unresponsive');
-            await flush();
-            finishFirstReport();
-            await flush();
-            expect(report).toHaveBeenCalledTimes(2);
-            expect(contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
-        });
-
-        it('leaves a reloaded renderer alone when the hung one went away while its report was posted', async () => {
-            const { contents, report } = setup(
-                { crashRendererWithoutStack: true },
-                hungInNativeCode(),
-            );
-            let finishReport: () => void = () => undefined;
-            report.mockImplementationOnce(
-                () =>
-                    new Promise((resolve) => {
-                        finishReport = () =>
-                            resolve({ error: null, response: null, original: '' } as never);
-                    }),
-            );
-            contents.emit('unresponsive');
-            await flush();
-            expect(report).toHaveBeenCalledTimes(1);
-            // The renderer crashed and the app reloaded the page: no `responsive` event.
-            contents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 11 });
-            finishReport();
-            await flush();
+            expect(report.mock.calls[0][0].error?.stack).toContain('at hot (x.js:1:1)');
             expect(contents.forcefullyCrashRenderer).not.toHaveBeenCalled();
         });
 
         it('handles the next hang after ending a renderer', async () => {
             const { contents, report, advance } = setup(
-                { crashRendererWithoutStack: true },
+                { endHungRenderers: true },
                 hungInNativeCode(),
             );
             contents.emit('unresponsive');
@@ -359,13 +249,13 @@ describe('installUnresponsive', () => {
             advance(61_000);
             contents.emit('unresponsive');
             await flush();
-            expect(report).toHaveBeenCalledTimes(2);
+            expect(report).not.toHaveBeenCalled();
             expect(contents.forcefullyCrashRenderer).toHaveBeenCalledTimes(2);
         });
 
         it('leaves the renderer running when native crash reporting is not running', async () => {
             const { contents, logger } = setup(
-                { crashRendererWithoutStack: true },
+                { endHungRenderers: true },
                 hungInNativeCode(),
                 false,
                 false,
@@ -381,7 +271,7 @@ describe('installUnresponsive', () => {
 
         it('leaves the renderer running in Mac App Store builds, which cannot write the dump', async () => {
             const { contents, logger } = setup(
-                { crashRendererWithoutStack: true },
+                { endHungRenderers: true },
                 hungInNativeCode(),
                 true,
             );
