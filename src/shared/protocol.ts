@@ -73,6 +73,7 @@ export type ReportOrigin =
     | 'render-process-gone'
     | 'child-process-gone'
     | 'unresponsive'
+    | 'main.unresponsive'
     | 'preload-error';
 
 export interface RendererContext {

@@ -115,4 +115,19 @@ describe('init', () => {
             expect.any(Error),
         );
     });
+
+    it('starts main-process hang detection only when the app turns it on', () => {
+        // In unit tests the watchdog is not bundled, so trying to start it logs a warning.
+        const notBundled = (log: Logger) =>
+            (log.warn as ReturnType<typeof vi.fn>).mock.calls.some((call) =>
+                String(call[1]).includes('watchdog was not bundled'),
+            );
+        const off = logger();
+        init({ database: 'fred', main: quiet, logger: off });
+        expect(notBundled(off)).toBe(false);
+        resetForTests();
+        const on = logger();
+        init({ database: 'fred', main: quiet, logger: on, experimentalMainProcessHangs: true });
+        expect(notBundled(on)).toBe(true);
+    });
 });

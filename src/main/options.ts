@@ -154,6 +154,11 @@ export interface BugSplatElectronOptions {
      * "Exit page" button.
      */
     experimentalNativeRendererHangs?: boolean;
+    /**
+     * Experimental main-process hang reports. Default `false`. Reports main-process hangs with
+     * main's JavaScript stack (watchdog worker thread + inspector).
+     */
+    experimentalMainProcessHangs?: boolean;
     transport?: TransportOption;
     /** Single interception point for every report. Return `null` to drop it. */
     beforePost?: BeforePostHook;
@@ -194,6 +199,7 @@ export interface ResolvedOptions {
     processGone: { renderer: false | GoneReason[]; child: false | GoneReason[] };
     unresponsive: boolean;
     experimentalNativeRendererHangs: boolean;
+    experimentalMainProcessHangs: boolean;
     transport: TransportOption;
     beforePost?: BeforePostHook;
     trustSender?: TrustSender;
@@ -279,6 +285,7 @@ export function resolveOptions(
         },
         unresponsive: options.unresponsive !== false,
         experimentalNativeRendererHangs: options.experimentalNativeRendererHangs === true,
+        experimentalMainProcessHangs: options.experimentalMainProcessHangs === true,
         transport: options.transport ?? 'node',
         beforePost: options.beforePost,
         trustSender: options.trustSender,

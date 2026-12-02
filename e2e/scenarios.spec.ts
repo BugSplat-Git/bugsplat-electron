@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
     electronMajor,
@@ -291,6 +292,92 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         }
         await js.expectNone(isCrash);
     }, 120_000);
+
+    it('main-hang: a JavaScript loop in main is reported by the watchdog while main is stuck', async () => {
+        launch('main-hang');
+        const report = await js.waitFor(isCrash, 30_000);
+        expectIdentity(report.fields, false);
+        expect(attrs(report)).toMatchObject({
+            'bugsplat.origin': 'main.unresponsive',
+            'bugsplat.processType': 'browser',
+            'bugsplat.reason': 'unresponsive',
+            'bugsplat.stackStatus': 'collected',
+            'bugsplat.postedFrom': 'watchdog',
+            channel: 'e2e',
+        });
+        expect(Number(attrs(report)['bugsplat.stallMs'])).toBeGreaterThanOrEqual(5000);
+        expect(exceptions(report)[0].type).toBe('MainProcessUnresponsive');
+        expect(callstack(report)).toMatch(/at spinMainThread \(.*crasher\.js:\d+:\d+\)/);
+        // Main recovers after 10 s; the same stall is not reported again.
+        await new Promise((resolve) => setTimeout(resolve, 8_000));
+        expect(js.requests.filter(isCrash)).toHaveLength(1);
+    }, 60_000);
+
+    it('main-hang-native: main blocked in a native call is reported with its stack once it returns', async () => {
+        launch('main-hang-native');
+        const report = await js.waitFor(isCrash, 30_000);
+        expect(attrs(report)).toMatchObject({
+            'bugsplat.origin': 'main.unresponsive',
+            'bugsplat.stackStatus': 'collected-on-resume',
+            // Main was running again, so it posted through the client (attachments, beforePost).
+            'bugsplat.postedFrom': 'main',
+        });
+        expect(Number(attrs(report)['bugsplat.stallMs'])).toBeGreaterThanOrEqual(7000);
+        expect(callstack(report)).toMatch(/at waitOnChildProcess \(.*crasher\.js:\d+:\d+\)/);
+        expect(report.files['attachment.txt']?.size).toBeGreaterThan(0);
+    }, 60_000);
+
+    const pendingHang = (running: RunningApp): string =>
+        join(running.userData, 'bugsplat', 'pending-main-hang.json');
+    const isMainHang = (request: CapturedRequest): boolean =>
+        isCrash(request) && attrs(request)['bugsplat.origin'] === 'main.unresponsive';
+
+    it('main-hang with beforePost: the worker leaves the report on disk and main posts it through beforePost', async () => {
+        const running = launch('main-hang', { extraEnv: { BUGSPLAT_E2E_BEFORE_POST: '1' } });
+        const report = await js.waitFor(isMainHang, 30_000);
+        expect(attrs(report)).toMatchObject({
+            'bugsplat.stackStatus': 'collected',
+            // Main was still stuck after the handoff window, and the worker may not post.
+            'bugsplat.postedFrom': 'pending',
+            beforePost: 'ran',
+        });
+        // Posted once main ran again: the 10 s loop is over.
+        expect(Number(attrs(report)['bugsplat.stallMs'])).toBeGreaterThanOrEqual(5000);
+        expect(callstack(report)).toMatch(/at spinMainThread \(.*crasher\.js:\d+:\d+\)/);
+        expect(report.files['attachment.txt']?.size).toBeGreaterThan(0);
+        // Main deletes the file once the post resolves.
+        await expect.poll(() => existsSync(pendingHang(running))).toBe(false);
+    }, 60_000);
+
+    it('main-hang killed while hung: the next launch posts the pending report through beforePost', async () => {
+        const env = { BUGSPLAT_E2E_BEFORE_POST: '1', BUGSPLAT_E2E_HANG_MS: '120000' };
+        const hung = launch('main-hang', { extraEnv: env });
+        const pending = pendingHang(hung);
+        const deadline = Date.now() + 30_000;
+        while (!existsSync(pending) && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        expect(existsSync(pending), 'pending report written while main is stuck').toBe(true);
+        await hung.kill();
+        expect(js.requests.filter(isMainHang)).toHaveLength(0);
+
+        launch('main-post', {
+            userData: hung.userData,
+            extraEnv: { BUGSPLAT_E2E_BEFORE_POST: '1' },
+        });
+        const report = await js.waitFor(isMainHang, 30_000);
+        expect(attrs(report)).toMatchObject({
+            'bugsplat.postedFrom': 'next-launch',
+            beforePost: 'ran',
+        });
+        expect(callstack(report)).toMatch(/at spinMainThread \(/);
+        await expect.poll(() => existsSync(pending)).toBe(false);
+    }, 90_000);
+
+    it('main-menu: an open context menu is not reported as a main-process hang', async () => {
+        launch('main-menu');
+        await js.expectNone(isCrash, 12_000);
+    }, 30_000);
 
     it('net transport: main-process reports can be sent through Electron net.fetch', async () => {
         const running = launch('main-throw', { extraEnv: { BUGSPLAT_E2E_TRANSPORT: 'net' } });
