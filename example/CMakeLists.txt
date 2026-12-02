@@ -27,3 +27,9 @@ string(REPLACE "\n" "" NODE_ADDON_API_DIR ${NODE_ADDON_API_DIR})
 string(REPLACE "\"" "" NODE_ADDON_API_DIR ${NODE_ADDON_API_DIR})
 target_include_directories(${PROJECT_NAME} PRIVATE ${NODE_ADDON_API_DIR})
 add_definitions(-DNAPI_VERSION=3)
+# MSVC writes no PDB for Release builds by default, which leaves BugSplat nothing to
+# symbolicate the addon's frames with. Keep the optimizations and add debug information.
+if(MSVC)
+  target_compile_options(${PROJECT_NAME} PRIVATE $<$<CONFIG:Release>:/Zi>)
+  target_link_options(${PROJECT_NAME} PRIVATE $<$<CONFIG:Release>:/DEBUG> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
+endif()

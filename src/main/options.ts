@@ -98,23 +98,6 @@ export interface ProcessGoneOptions {
     child?: false | 'all' | GoneReason[];
 }
 
-export interface UnresponsiveOptions {
-    /** Call `WebFrameMain.collectJavaScriptCallStack()`. Default `true`. */
-    collectStack?: boolean;
-    /** Default 3000. The call never resolves when no JS is running. */
-    stackTimeoutMs?: number;
-    /** Merge `DocumentPolicyIncludeJSCallStacksInCrashReports` into `--enable-features` (before ready). Default `true`. */
-    enableFeature?: boolean;
-    /**
-     * Add `Document-Policy: include-js-call-stacks-in-crash-reports` to every document response via
-     * `session.webRequest.onHeadersReceived`. Default `false`: only the last listener registered on a
-     * session is used, so this replaces any listener the app installs. Prefer `withJsCallStackPolicy()`.
-     */
-    injectDocumentPolicyHeader?: boolean;
-    /** Post a report even when no JS stack could be collected. Default `true`. */
-    reportWithoutStack?: boolean;
-}
-
 export type FetchLike = typeof globalThis.fetch;
 /**
  * `'node'` (default): Node's global fetch. `'net'`: Electron's `net.fetch` once the app is ready
@@ -162,8 +145,15 @@ export interface BugSplatElectronOptions {
     /** Defaults pushed to every renderer through the preload bridge. */
     renderer?: RendererCaptureOptions;
     processGone?: ProcessGoneOptions;
-    /** Renderer hang reports. `false` disables. */
-    unresponsive?: false | UnresponsiveOptions;
+    /** Report hung renderers (`webContents` `unresponsive`). Default `true`. */
+    unresponsive?: boolean;
+    /**
+     * Experimental, default `false`. When a renderer hangs outside JavaScript (no JavaScript stack
+     * can be collected because none is running), end it with `forcefullyCrashRenderer()` so
+     * Crashpad writes a minidump of where it is stuck. The page goes away, as with Chromium's
+     * "Exit page" button.
+     */
+    experimentalNativeRendererHangs?: boolean;
     /**
      * Experimental main-process hang reports. Default `false`. Reports main-process hangs with
      * main's JavaScript stack (watchdog worker thread + inspector).
@@ -207,7 +197,8 @@ export interface ResolvedOptions {
     main: Required<MainProcessOptions>;
     renderer: Required<RendererCaptureOptions>;
     processGone: { renderer: false | GoneReason[]; child: false | GoneReason[] };
-    unresponsive: false | Required<UnresponsiveOptions>;
+    unresponsive: boolean;
+    experimentalNativeRendererHangs: boolean;
     experimentalMainProcessHangs: boolean;
     transport: TransportOption;
     beforePost?: BeforePostHook;
@@ -261,17 +252,6 @@ export function resolveOptions(
                   sessions: options.preload?.sessions ?? 'all',
                   fallbackCapture: options.preload?.fallbackCapture ?? true,
               };
-    const unresponsive: false | Required<UnresponsiveOptions> =
-        options.unresponsive === false
-            ? false
-            : {
-                  collectStack: options.unresponsive?.collectStack ?? true,
-                  stackTimeoutMs: options.unresponsive?.stackTimeoutMs ?? 3000,
-                  enableFeature: options.unresponsive?.enableFeature ?? true,
-                  injectDocumentPolicyHeader:
-                      options.unresponsive?.injectDocumentPolicyHeader ?? false,
-                  reportWithoutStack: options.unresponsive?.reportWithoutStack ?? true,
-              };
     return {
         database: (options.database ?? '').trim(),
         application,
@@ -303,7 +283,8 @@ export function resolveOptions(
             renderer: resolveGoneReasons(options.processGone?.renderer, native !== false),
             child: resolveGoneReasons(options.processGone?.child, native !== false),
         },
-        unresponsive,
+        unresponsive: options.unresponsive !== false,
+        experimentalNativeRendererHangs: options.experimentalNativeRendererHangs === true,
         experimentalMainProcessHangs: options.experimentalMainProcessHangs === true,
         transport: options.transport ?? 'node',
         beforePost: options.beforePost,

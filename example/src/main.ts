@@ -46,6 +46,8 @@ const bugsplat = init({
         exitOnUnhandledRejection: e2e,
     },
     transport: process.env.BUGSPLAT_E2E_TRANSPORT === 'net' ? 'net' : 'node',
+    // The "Native" hang runs no JavaScript, so end that renderer to get a minidump of it.
+    experimentalNativeRendererHangs: true,
     // Experimental: report main-process hangs with main's JavaScript stack.
     experimentalMainProcessHangs: true,
     // e2e: prove main-process hang reports go through beforePost when one is set.

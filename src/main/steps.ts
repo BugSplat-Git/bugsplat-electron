@@ -11,7 +11,7 @@ import {
     installMainUnresponsive,
     postPendingHang,
 } from './signals/main-unresponsive';
-import { installDocumentPolicyInjection, installUnresponsive } from './signals/unresponsive';
+import { installUnresponsive } from './signals/unresponsive';
 
 /** Setup steps run by `init()` after the native reporter and main-process handlers. */
 export function defaultSteps(): InitStep[] {
@@ -19,7 +19,7 @@ export function defaultSteps(): InitStep[] {
         {
             name: 'js call stacks feature',
             run: ({ options, logger }) => {
-                if (options.unresponsive !== false && options.unresponsive.enableFeature) {
+                if (options.unresponsive) {
                     enableJsCallStacks(logger);
                 }
             },
@@ -51,17 +51,16 @@ export function defaultSteps(): InitStep[] {
         {
             name: 'unresponsive reports',
             run: ({ client, options, logger }) => {
-                if (options.unresponsive === false) {
+                if (!options.unresponsive) {
                     return;
                 }
-                installUnresponsive(client, options.unresponsive, logger, {
+                const hangOptions = { endHungRenderers: options.experimentalNativeRendererHangs };
+                installUnresponsive(client, hangOptions, logger, {
                     ...defaultTrackerDeps(),
                     isVisible: (contents) => BrowserWindow.fromWebContents(contents)?.isVisible(),
                     now: () => Date.now(),
+                    isMasBuild: () => process.mas === true,
                 });
-                if (options.unresponsive.injectDocumentPolicyHeader) {
-                    installDocumentPolicyInjection(logger);
-                }
             },
         },
 

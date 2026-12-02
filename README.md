@@ -97,35 +97,33 @@ That's it. Throw an error in either process, or call `process.crash()`, and the 
 
 `init()` accepts the following options. Everything but `database` is optional.
 
-| Option                | Type                           | Default               | Description                                                                                                                                                             |
-| --------------------- | ------------------------------ | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `database`            | `string`                       | —                     | Your BugSplat database. Without it reporting is disabled (with a warning).                                                                                              |
-| `application`         | `string`                       | `app.name`            | Application name (`product` on native reports, `appName` on JS reports).                                                                                                |
-| `version`             | `string`                       | `app.getVersion()`    | Application version.                                                                                                                                                    |
-| `appKey`              | `string`                       |                       | Application key (`key` on native reports).                                                                                                                              |
-| `user`, `email`       | `string`                       |                       | User identity. `email` is what BugSplat's Electron endpoint reads today; `user` is searchable as an attribute.                                                          |
-| `description`         | `string`                       |                       | Description (`comments` on native reports).                                                                                                                             |
-| `notes`               | `string`                       |                       | Notes (`notes` on native reports, `notes` attribute on JS reports).                                                                                                     |
-| `attributes`          | `Record<string, string>`       | `{}`                  | Searchable key/value attributes, applied to native crash keys and JS reports.                                                                                           |
-| `additionalFilePaths` | `string[]`                     | `[]`                  | Files attached to main-process JS reports (10 MB total).                                                                                                                |
-| `native`              | `false \| NativeOptions`       | see below             | `crashReporter.start()` options. `false` disables native reporting.                                                                                                     |
-| `preload`             | `false \| PreloadOptions`      | `{ register: true }`  | Automatic preload registration (see [Renderer setup](#renderer-setup)).                                                                                                 |
-| `main`                | `MainProcessOptions`           | see below             | Main-process JS error handling.                                                                                                                                         |
-| `renderer`            | `RendererCaptureOptions`       | capture everything    | Defaults pushed to every renderer (`captureErrors`, `captureUnhandledRejections`, `includeUrl`).                                                                        |
-| `processGone`         | `ProcessGoneOptions`           | minidump-less reasons | Companion JS reports for `render-process-gone` / `child-process-gone` (see [How it works](#how-it-works)).                                                              |
-| `unresponsive`        | `false \| UnresponsiveOptions` | see below             | Renderer hang reports.                                                                                                                                                  |
-| `transport`           | `'node' \| 'net' \| fetch`     | `'node'`              | `'net'` sends JS reports through Electron's network stack from an in-memory session (system proxy, PAC and enterprise certificates; your app's cookies are never sent). |
-| `beforePost`          | `(report) => report \| null`   |                       | Inspect, modify or drop (`null`) every report before it is sent.                                                                                                        |
-| `trustSender`         | `(event) => boolean`           | top-level frames only | Which renderer frames may post reports or change identity.                                                                                                              |
-| `logger`              | `Logger \| null`               | `console`             | SDK diagnostics. `null` silences them.                                                                                                                                  |
+| Option                            | Type                         | Default               | Description                                                                                                                                                             |
+| --------------------------------- | ---------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `database`                        | `string`                     | —                     | Your BugSplat database. Without it reporting is disabled (with a warning).                                                                                              |
+| `application`                     | `string`                     | `app.name`            | Application name (`product` on native reports, `appName` on JS reports).                                                                                                |
+| `version`                         | `string`                     | `app.getVersion()`    | Application version.                                                                                                                                                    |
+| `appKey`                          | `string`                     |                       | Application key (`key` on native reports).                                                                                                                              |
+| `user`, `email`                   | `string`                     |                       | User identity. `email` is what BugSplat's Electron endpoint reads today; `user` is searchable as an attribute.                                                          |
+| `description`                     | `string`                     |                       | Description (`comments` on native reports).                                                                                                                             |
+| `notes`                           | `string`                     |                       | Notes (`notes` on native reports, `notes` attribute on JS reports).                                                                                                     |
+| `attributes`                      | `Record<string, string>`     | `{}`                  | Searchable key/value attributes, applied to native crash keys and JS reports.                                                                                           |
+| `additionalFilePaths`             | `string[]`                   | `[]`                  | Files attached to main-process JS reports (10 MB total).                                                                                                                |
+| `native`                          | `false \| NativeOptions`     | see below             | `crashReporter.start()` options. `false` disables native reporting.                                                                                                     |
+| `preload`                         | `false \| PreloadOptions`    | `{ register: true }`  | Automatic preload registration (see [Renderer setup](#renderer-setup)).                                                                                                 |
+| `main`                            | `MainProcessOptions`         | see below             | Main-process JS error handling.                                                                                                                                         |
+| `renderer`                        | `RendererCaptureOptions`     | capture everything    | Defaults pushed to every renderer (`captureErrors`, `captureUnhandledRejections`, `includeUrl`).                                                                        |
+| `processGone`                     | `ProcessGoneOptions`         | minidump-less reasons | Companion JS reports for `render-process-gone` / `child-process-gone` (see [How it works](#how-it-works)).                                                              |
+| `unresponsive`                    | `boolean`                    | `true`                | Report hung renderers, with the JavaScript stack. Requires serving your UI from a custom protocol; see [Renderer hangs](#renderer-hangs).                               |
+| `experimentalNativeRendererHangs` | `boolean`                    | `false`               | Experimental. End a renderer hung outside JavaScript to capture a minidump of it; see [Renderer hangs outside JavaScript](#renderer-hangs-outside-javascript).          |
+| `experimentalMainProcessHangs`    | `boolean`                    | `false`               | Experimental. Report main-process hangs with main's JavaScript stack; see [Main-process hangs (experimental)](#main-process-hangs-experimental).                        |
+| `transport`                       | `'node' \| 'net' \| fetch`   | `'node'`              | `'net'` sends JS reports through Electron's network stack from an in-memory session (system proxy, PAC and enterprise certificates; your app's cookies are never sent). |
+| `beforePost`                      | `(report) => report \| null` |                       | Inspect, modify or drop (`null`) every report before it is sent.                                                                                                        |
+| `trustSender`                     | `(event) => boolean`         | top-level frames only | Which renderer frames may post reports or change identity.                                                                                                              |
+| `logger`                          | `Logger \| null`             | `console`             | SDK diagnostics. `null` silences them.                                                                                                                                  |
 
 `native`: `submitURL` (default `https://{database}.bugsplat.com/post/electron/v2/crash.php`), `productName`, `uploadToServer` (`true`), `ignoreSystemCrashHandler` (`true`), `rateLimit` (`false`), `compress` (`true`), `extra` (main-process crash keys), `globalExtra` (crash keys sent with every process; they cannot change after startup, so identity fields are rejected here).
 
 `main`: `captureUncaughtExceptions` (`true`), `captureUnhandledRejections` (`true`), `exitOnUncaughtException` (`false`), `exitOnUnhandledRejection` (`false`), `exitTimeoutMs` (`5000`). Note that installing these handlers replaces Electron's "A JavaScript error occurred in the main process" dialog; set `exitOnUncaughtException: true` if you prefer to quit after reporting.
-
-`unresponsive`: `collectStack` (`true`), `stackTimeoutMs` (`3000`), `enableFeature` (`true`, adds `DocumentPolicyIncludeJSCallStacksInCrashReports` to `--enable-features`), `injectDocumentPolicyHeader` (`false`), `reportWithoutStack` (`true`).
-
-`experimentalMainProcessHangs` (`boolean`, default `false`): experimental reports of main-process hangs. See [Main-process hangs (experimental)](#main-process-hangs-experimental).
 
 The client returned by `init()` (also available through `getClient()`):
 
@@ -148,7 +146,7 @@ The renderer client (`init()` / `getClient()` from `@bugsplat/electron/renderer`
 | Native crash (main, renderer, GPU, utility, `.node` addon)                                             | Electron `crashReporter` (Crashpad)                                        | Minidump with native call stacks and your crash keys as attributes |
 | JS error in main                                                                                       | `process.on('uncaughtException' / 'unhandledRejection')`                   | JavaScript report with the JS call stack                           |
 | JS error in a renderer                                                                                 | `window` `error` / `unhandledrejection` → preload bridge → IPC → main      | JavaScript report with the renderer call stack, URL and title      |
-| Renderer hang                                                                                          | `webContents` `unresponsive` + `WebFrameMain.collectJavaScriptCallStack()` | `RendererUnresponsive` report grouped by the hung JS frame         |
+| Renderer hang (UI served from a custom protocol)                                                       | `webContents` `unresponsive` + `WebFrameMain.collectJavaScriptCallStack()` | `RendererUnresponsive` report grouped by the hung JS frame         |
 | Renderer out of memory                                                                                 | Electron ≥ 42.10.1 writes `electron.v8-oom.*` crash keys                   | Minidump with `electron.v8-oom.stack`, heap statistics, location   |
 | Renderer/child process gone without a minidump (`abnormal-exit`, `launch-failed`, `integrity-failure`) | `app` `render-process-gone` / `child-process-gone`                         | `RenderProcessGone` / `ChildProcessGone` report grouped by reason  |
 | Main-process hang, experimental and opt-in (sync fs or `execSync`, heavy JavaScript in main)           | Watchdog worker thread + `inspector` `Debugger.pause` on main              | `MainProcessUnresponsive` report grouped by main's stuck JS frame  |
@@ -157,6 +155,57 @@ The renderer client (`init()` / `getClient()` from `@bugsplat/electron/renderer`
 **Error chains.** A JavaScript error with a `cause` (posted with `post()` or captured in main or a renderer) is sent as a chain: each linked error appears in the BugSplat callstack as a `Caused by:` row with its own stack.
 
 **About mixed-mode stacks.** A native crash report contains native frames from the minidump; JavaScript frames come from the OOM and hang mechanisms above or from JavaScript reports. Electron does not provide a single interleaved native+JavaScript stack, so a crash inside a native addon shows the native stack only. If you need the JS side of a native crash, add context with `setAttribute()` before calling into native code.
+
+### Renderer hangs
+
+When a window stops responding, the SDK asks Electron for the JavaScript stack of the hung page and sends it as a `RendererUnresponsive` report, grouped by the function that hung. A hang report is sent only with that stack: without one it can't be grouped or acted on.
+
+Chromium gives the stack only for pages served with the `Document-Policy: include-js-call-stacks-in-crash-reports` response header. **Serve your UI from a custom protocol** such as `app://` and add the header with `withJsCallStackPolicy()`:
+
+```ts
+import { app, net, protocol } from 'electron';
+import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { withJsCallStackPolicy } from '@bugsplat/electron';
+
+// Before the app is ready.
+protocol.registerSchemesAsPrivileged([
+    { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
+]);
+
+app.whenReady().then(() => {
+    const root = path.join(__dirname, 'renderer');
+    protocol.handle('app', async (request) => {
+        const file = path.resolve(root, `.${decodeURIComponent(new URL(request.url).pathname)}`);
+        const relative = path.relative(root, file);
+        if (relative.startsWith('..') || path.isAbsolute(relative)) {
+            return new Response('Forbidden', { status: 403 });
+        }
+        const response = await net.fetch(pathToFileURL(file).toString());
+        return new Response(response.body, {
+            status: response.status,
+            headers: withJsCallStackPolicy({
+                'content-type': response.headers.get('content-type') ?? 'application/octet-stream',
+            }),
+        });
+    });
+    // ...then load the UI with win.loadURL('app://bundle/index.html') instead of loadFile().
+});
+```
+
+Electron's [security checklist](https://www.electronjs.org/docs/latest/tutorial/security#18-avoid-usage-of-the-file-protocol-and-prefer-usage-of-custom-protocols) recommends a custom protocol over `file://` anyway. If you move an existing app from `loadFile()` to `app://`, the page's origin changes, so data saved in `localStorage` or IndexedDB under `file://` isn't visible to the new origin until you migrate it.
+
+Hangs of pages loaded with `loadFile()` (`file://` pages can't send headers) or from a server that doesn't send the header aren't reported; the SDK logs a warning the first time. For a page loaded from your own server, send the header there.
+
+### Renderer hangs outside JavaScript
+
+A renderer can hang while no JavaScript is running, for example in a blocking native call or a deadlock. Electron then can't collect a JavaScript stack, so no hang report is sent. Set `experimentalNativeRendererHangs: true` to capture a native stack instead: the SDK ends the renderer with `webContents.forcefullyCrashRenderer()`.
+
+- On macOS and Windows, Electron first has Crashpad write a minidump of the hung renderer. Its main thread shows where the renderer is stuck. On macOS, Crashpad uploads that minidump the next time the app starts.
+- On Linux, Electron makes the renderer crash on its IO thread instead, so the minidump's crashing thread is the IO thread and the hung main thread appears beside it.
+- Mac App Store builds can't write the minidump, so the SDK leaves the renderer running there.
+
+The page goes away, as with Chromium's "Exit page" button, which is why this is experimental and off by default. The SDK ends a renderer only when collecting its JavaScript stack timed out. When the stack can't be collected for another reason (for example, the page lacks the `Document-Policy` header, as every `loadFile()` page does), the hang may be in JavaScript, so the renderer is left running.
 
 `crashed` and `oom` renderer exits already produce a minidump, so they don't create a second JavaScript report by default; `processGone: { renderer: 'all' }` changes that. `killed`, `memory-eviction` and `clean-exit` are never reported unless listed explicitly.
 
@@ -187,7 +236,7 @@ Crashpad limits crash key names to 39 bytes and values to 20,320 bytes; longer n
 
 Known limitation: Electron 35 on Linux was observed to omit identity crash keys set from the main process at startup from its native reports (keys added later, e.g. from a renderer, do arrive). Electron 42 and later is verified on all platforms.
 
-Utility processes forked with `utilityProcess.fork()` receive `native.globalExtra` (which cannot change after startup) but not the mutable identity; call `process.crashReporter.addExtraParameter()` inside the utility process if you need it there.
+Known limitation: native crashes in processes started with `utilityProcess.fork()` carry no app key, user, email, description or attributes. Electron gives utility processes no API for crash keys, so their minidumps carry only the values passed to `crashReporter.start()` as `native.globalExtra`. The SDK doesn't put identity in `globalExtra`: Electron fixes those values when the crash reporter starts, and they override the identity the SDK sets later in the main and renderer processes. Reports from utility processes still arrive with the application and version.
 
 ## Renderer setup
 
@@ -196,20 +245,9 @@ Utility processes forked with `utilityProcess.fork()` receive `native.globalExtr
 - **Custom sessions and partitions** are covered automatically; `preload: { sessions: [...] }` restricts registration.
 - **Content Security Policy**: no `connect-src` is needed. Renderer reports are posted by the main process. Only when no preload bridge exists and you pass `database`/`application`/`version` to the renderer `init()` does it post directly to `https://<database>.bugsplat.com`, which then needs `connect-src`.
 - **`nodeIntegration: true` without a preload** also works: the renderer SDK uses `ipcRenderer` directly.
-- **Hang call stacks** require the page to opt in with the `Document-Policy: include-js-call-stacks-in-crash-reports` response header. Pages loaded with `loadFile()` (`file://`) cannot set headers, so serve your UI from a custom scheme and add the header with the exported helper:
+- **Hang reports** need your UI served from a custom protocol with `withJsCallStackPolicy()`; see [Renderer hangs](#renderer-hangs).
 
-    ```ts
-    import { withJsCallStackPolicy } from '@bugsplat/electron';
-
-    protocol.handle('app', async (request) => {
-        const response = await net.fetch(pathToFileURL(fileFor(request.url)).toString());
-        return new Response(response.body, {
-            headers: withJsCallStackPolicy({ 'content-type': 'text/html' }),
-        });
-    });
-    ```
-
-    For pages you load over HTTP(S) from your own server, add the header there. `unresponsive: { injectDocumentPolicyHeader: true }` adds it through `webRequest.onHeadersReceived` instead, but Electron only keeps the last `onHeadersReceived` listener per session, so use it only if your app doesn't register one.
+    For pages you load over HTTP(S) from your own server, add the header there.
 
 - **React / Angular**: keep using [`@bugsplat/react`](https://github.com/BugSplat-Git/bugsplat-react) or [`bugsplat-ng`](https://github.com/BugSplat-Git/bugsplat-ng) for component-tree errors. The renderer client is a `BugSplat` instance, so `<ErrorBoundary scope={{ getClient }}>` with `getClient` from `@bugsplat/electron/renderer` reuses the shared identity.
 
@@ -244,9 +282,8 @@ Each button triggers one scenario: JS errors in main and renderer, manual posts 
 - **No native report**: `init()` must run before `app.whenReady()`; check `getClient().nativeStarted` and `crashReporter.getLastCrashReport()`. On Linux, Electron's `chrome-sandbox` must be setuid root when the user namespace sandbox is unavailable.
 - **No renderer reports / `window.__bugsplat` is undefined**: the preload wasn't injected. See [Renderer setup](#renderer-setup) (bundled package, custom `preload.path`) and make sure `init()` ran before the window was created.
 - **No hang report for a hidden window**: Chromium only runs its hung-renderer monitor for visible widgets, so a renderer that hangs while its window is hidden, minimized or fully occluded is not reported until it becomes visible again.
-- **Hang reports say `unresponsive.not-opted-in`**: the page lacks the `Document-Policy` header (see above). `unresponsive.timeout` means the renderer wasn't running JavaScript when it hung; `unresponsive.unsupported` means Electron < 33.3.
+- **No hang reports**: the page wasn't served with the `Document-Policy` header, as with every `loadFile()` page; see [Renderer hangs](#renderer-hangs). A renderer hung outside JavaScript has no JavaScript stack either; see [Renderer hangs outside JavaScript](#renderer-hangs-outside-javascript). Electron 33.2 and earlier can't collect hang stacks.
 - **OOM reports without a stack or reading `(stack pending)`**: upgrade to Electron 42.10.1 or later.
-- **Wrong application key on native reports**: BugSplat's Electron endpoint currently ignores the `key` crash key (a server fix is in progress); JavaScript reports carry it correctly.
 - **TypeScript can't find `@bugsplat/electron/renderer`**: the package ships `typesVersions` for `moduleResolution: node`; make sure you are on TypeScript 4.7+ or use `moduleResolution: bundler`/`node16`.
 - **Two reports for one renderer crash**: you enabled `processGone: { renderer: 'all' }`; the default reports only exits without a minidump.
 
