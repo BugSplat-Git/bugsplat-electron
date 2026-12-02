@@ -1,3 +1,17 @@
+# [1.3.0](https://github.com/BugSplat-Git/bugsplat-electron/compare/v1.2.0...v1.3.0) (2026-12-02)
+
+
+### Features
+
+* experimental main-process hang detection ([#24](https://github.com/BugSplat-Git/bugsplat-electron/issues/24)) ([dff2784](https://github.com/BugSplat-Git/bugsplat-electron/commit/dff27844420c816507585cb5f746415f436920de))
+
+# [1.2.0](https://github.com/BugSplat-Git/bugsplat-electron/compare/v1.1.0...v1.2.0) (2026-12-02)
+
+
+### Features
+
+* report renderer hangs only with a stack, and add experimentalNativeRendererHangs ([#22](https://github.com/BugSplat-Git/bugsplat-electron/issues/22)) ([0f24ec6](https://github.com/BugSplat-Git/bugsplat-electron/commit/0f24ec6dcaf9ada290dff2b2bad70caaf1520899))
+
 # [1.1.0](https://github.com/BugSplat-Git/bugsplat-electron/compare/v1.0.0...v1.1.0) (2026-11-30)
 
 

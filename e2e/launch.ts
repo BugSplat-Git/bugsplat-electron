@@ -21,10 +21,13 @@ export interface LaunchOptions {
     jsUrl: string;
     extraEnv?: Record<string, string>;
     extraArgs?: string[];
+    /** Reuse a userData folder (e.g. to relaunch after a kill). Default: a new temporary one. */
+    userData?: string;
 }
 
 export interface RunningApp {
     child: ChildProcess;
+    userData: string;
     exited: Promise<number | null>;
     output(): string;
     kill(): Promise<void>;
@@ -32,7 +35,7 @@ export interface RunningApp {
 }
 
 export function launchExample(options: LaunchOptions): RunningApp {
-    const userData = mkdtempSync(join(tmpdir(), 'bugsplat-e2e-'));
+    const userData = options.userData ?? mkdtempSync(join(tmpdir(), 'bugsplat-e2e-'));
     const env: NodeJS.ProcessEnv = {
         ...process.env,
         BUGSPLAT_E2E: '1',
@@ -61,6 +64,7 @@ export function launchExample(options: LaunchOptions): RunningApp {
 
     return {
         child,
+        userData,
         exited,
         output: () => output,
         kill: async () => {

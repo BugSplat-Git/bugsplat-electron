@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+
 export function uncaughtException(str = 'uncaughtException') {
     generateStackFramesAndCrash(str);
 }
@@ -37,4 +39,20 @@ export function loadUserSettings(): void {
     } catch (error) {
         throw new Error('Failed to load user settings', { cause: error });
     }
+}
+
+/** Keep the main thread busy in JavaScript: every window freezes until it returns. */
+export function spinMainThread(ms: number): void {
+    const end = Date.now() + ms;
+    let counter = 0;
+    while (Date.now() < end) {
+        counter = (counter + 1) % 1_000_000;
+    }
+}
+
+/** Block the main thread in a native call (a synchronous child process) for `ms`. */
+export function waitOnChildProcess(ms: number): void {
+    execFileSync(process.execPath, ['-e', `setTimeout(() => {}, ${ms})`], {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    });
 }

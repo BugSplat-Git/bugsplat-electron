@@ -25,6 +25,13 @@ export interface ReportInput {
     contextAttributes?: Record<string, string>;
     /** Skip default `additionalFilePaths` (renderer reports never attach main-process files). */
     skipDefaultFiles?: boolean;
+    /**
+     * Post to another database/application/version than the client's (a report saved by an
+     * earlier run). `beforePost` and the transport still apply.
+     */
+    target?: { database: string; application: string; version: string };
+    /** Use this identity instead of the current one (a report saved by an earlier run). */
+    identity?: IdentitySnapshot;
 }
 
 export interface ClientDeps {
@@ -185,7 +192,7 @@ export class BugSplatElectron extends BugSplat {
                 error: input.error,
                 title: input.title,
                 options: mergeReportOptions(
-                    this.deps.store.get(),
+                    input.identity ?? this.deps.store.get(),
                     this.deps.sdkVersion,
                     contextAttributes,
                     options,
@@ -203,7 +210,14 @@ export class BugSplatElectron extends BugSplat {
             if (report.kind === 'feedback') {
                 return await super.postFeedback(report.title ?? '', report.options);
             }
-            return await super.post(report.error ?? toError(original), report.options);
+            const error = report.error ?? toError(original);
+            if (input.target) {
+                const { database, application, version } = input.target;
+                const poster = new BugSplat(database, application, version);
+                injectFetch(poster, this.deps.fetchImpl);
+                return await poster.post(error, report.options);
+            }
+            return await super.post(error, report.options);
         } catch (error) {
             this.deps.logger.error('failed to post report', error);
             return this.failure(
