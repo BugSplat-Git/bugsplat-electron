@@ -46,6 +46,8 @@ const bugsplat = init({
         exitOnUnhandledRejection: e2e,
     },
     transport: process.env.BUGSPLAT_E2E_TRANSPORT === 'net' ? 'net' : 'node',
+    // The "Native" hang runs no JavaScript, so end that renderer to get a minidump of it.
+    experimentalNativeRendererHangs: true,
 });
 
 // Serve the UI from a custom scheme so responses can carry the Document-Policy header that

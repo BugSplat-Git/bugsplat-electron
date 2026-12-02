@@ -277,17 +277,19 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expect(attrs(report)).toMatchObject({
             'bugsplat.origin': 'unresponsive',
             'bugsplat.reason': 'unresponsive',
-            'bugsplat.stackStatus': 'collected',
         });
         expect(callstack(report)).toContain('RendererUnresponsive');
         expect(callstack(report)).toContain('renderer.js');
     }, 120_000);
 
-    it('renderer-hang (file://): pages loaded with loadFile cannot opt in to call stacks', async () => {
-        launch('renderer-hang', { extraArgs: ['--load-file'] });
-        const report = await js.waitFor(isCrash, 110_000);
-        expect(attrs(report)['bugsplat.stackStatus']).toBe('not-opted-in');
-        expect(callstack(report)).toContain('at unresponsive.not-opted-in (electron)');
+    it('renderer-hang (file://): no report for pages that cannot give a call stack', async () => {
+        const running = launch('renderer-hang', { extraArgs: ['--load-file'] });
+        const deadline = Date.now() + 100_000;
+        while (!running.output().includes('a renderer hang was not reported')) {
+            expect(Date.now()).toBeLessThan(deadline);
+            await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        await js.expectNone(isCrash);
     }, 120_000);
 
     it('net transport: main-process reports can be sent through Electron net.fetch', async () => {
