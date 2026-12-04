@@ -1,3 +1,10 @@
+## [1.3.1](https://github.com/BugSplat-Git/bugsplat-electron/compare/v1.3.0...v1.3.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* harden renderer trust and fix bugs from the SDK review ([#23](https://github.com/BugSplat-Git/bugsplat-electron/issues/23)) ([89177e0](https://github.com/BugSplat-Git/bugsplat-electron/commit/89177e03fc70c5a7dba06631af00d7a7ff63f171))
+
 # [1.3.0](https://github.com/BugSplat-Git/bugsplat-electron/compare/v1.2.0...v1.3.0) (2026-12-02)
 
 
