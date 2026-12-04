@@ -20,6 +20,8 @@ export const LIMITS = {
     stackBytes: 32 * 1024,
     messageBytes: 4 * 1024,
     maxAttributes: 64,
+    /** Attributes the shared identity holds in all, so renderers can't grow every report without end. */
+    maxIdentityAttributes: 256,
     attributeValueBytes: 20320,
     attachmentBytes: 10 * 1024 * 1024,
     causeDepth: 3,

@@ -42,6 +42,21 @@ describe('renderer init without a preload bridge', () => {
         expect(body.get('user')).toBe('local');
     });
 
+    it('merges attributes, removes them and sends notes over HTTP', async () => {
+        const fetchSpy = vi.fn(async () => okResponse());
+        vi.stubGlobal('fetch', fetchSpy);
+        const client = init({ database: 'fred', logger: null });
+        client.setAttribute('a', '1');
+        client.setAttribute('b', '2');
+        client.removeAttribute('a');
+        client.setNotes('remember this');
+        await client.post(new Error('direct'));
+        expect(JSON.parse(postedBody(fetchSpy).get('attributes') as string)).toEqual({
+            b: '2',
+            notes: 'remember this',
+        });
+    });
+
     it('posts captured errors over HTTP with their own stack and cause chain', async () => {
         const fetchSpy = vi.fn(async () => okResponse());
         vi.stubGlobal('fetch', fetchSpy);
@@ -135,6 +150,9 @@ describe('renderer init without a preload bridge', () => {
         expect(client.mode).toBe('ipc');
         expect(client.database).toBe('db');
         expect(ipcRenderer.sendSync).toHaveBeenCalledWith(CHANNELS.hello, expect.anything());
+        // One bridge per renderer: init() reuses the client's config instead of connecting again.
+        expect(ipcRenderer.sendSync).toHaveBeenCalledTimes(1);
+        expect(ipcRenderer.on).toHaveBeenCalledTimes(1);
         expect(crashReporter.addExtraParameter).toHaveBeenCalledWith('email', 'ipc@x.y');
     });
 });

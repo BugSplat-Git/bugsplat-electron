@@ -23,6 +23,11 @@ export class TokenBucket {
         this.tokens -= 1;
         return true;
     }
+
+    /** Give back a token taken by a request that was then refused elsewhere. */
+    refund(): void {
+        this.tokens = Math.min(this.capacity, this.tokens + 1);
+    }
 }
 
 /** Per-key buckets plus an optional overall bucket. */
@@ -46,8 +51,19 @@ export class KeyedRateLimiter {
             return false;
         }
         if (this.overall && !this.overall.take()) {
+            // Refused overall: this key's own allowance stays unspent.
+            bucket.refund();
             return false;
         }
         return true;
+    }
+
+    /** Drop a key's bucket, e.g. when the webContents it was for is destroyed. */
+    forget(key: string): void {
+        this.buckets.delete(key);
+    }
+
+    get size(): number {
+        return this.buckets.size;
     }
 }

@@ -1,7 +1,7 @@
 import { BrowserWindow, app, type WebContents } from 'electron';
 import type { Logger } from '../../shared/logger';
 import type { BugSplatElectron } from '../client';
-import type { GoneReason, ResolvedOptions } from '../options';
+import { MINIDUMP_REASONS, type GoneReason, type ResolvedOptions } from '../options';
 import { KeyedRateLimiter } from '../rate-limit';
 import { describeWebContents } from './track-web-contents';
 
@@ -45,8 +45,15 @@ export function installProcessGone(
 ): () => void {
     const limiter = new KeyedRateLimiter(5, 0.2);
 
-    const shouldReport = (list: false | GoneReason[], reason: string): boolean =>
-        list !== false && list.includes(reason as GoneReason) && limiter.take(reason);
+    // With the default lists, a crash or OOM is left to its minidump, unless native reporting
+    // never started (crashReporter.start() failed, or no database), when there is none.
+    const shouldReport = (list: false | GoneReason[], defaults: boolean, reason: string): boolean =>
+        list !== false &&
+        (list.includes(reason as GoneReason) ||
+            (defaults &&
+                !client.nativeStarted &&
+                MINIDUMP_REASONS.includes(reason as GoneReason))) &&
+        limiter.take(reason);
 
     const onRenderGone = (
         _event: unknown,
@@ -54,7 +61,7 @@ export function installProcessGone(
         details: RenderGoneDetails,
     ): void => {
         try {
-            if (!shouldReport(options.renderer, details.reason)) {
+            if (!shouldReport(options.renderer, options.defaults.renderer, details.reason)) {
                 return;
             }
             const context = describeWebContents(contents, deps.isVisible);
@@ -83,7 +90,7 @@ export function installProcessGone(
 
     const onChildGone = (_event: unknown, details: ChildGoneDetails): void => {
         try {
-            if (!shouldReport(options.child, details.reason)) {
+            if (!shouldReport(options.child, options.defaults.child, details.reason)) {
                 return;
             }
             const suffix = details.serviceName || details.name;

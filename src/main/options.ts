@@ -196,7 +196,15 @@ export interface ResolvedOptions {
     preload: false | ResolvedPreloadOptions;
     main: Required<MainProcessOptions>;
     renderer: Required<RendererCaptureOptions>;
-    processGone: { renderer: false | GoneReason[]; child: false | GoneReason[] };
+    processGone: {
+        renderer: false | GoneReason[];
+        child: false | GoneReason[];
+        /**
+         * The lists are the defaults, which leave out `crashed` and `oom` because native reporting
+         * sends a minidump for those. If native reporting doesn't start, they are reported too.
+         */
+        defaults: { renderer: boolean; child: boolean };
+    };
     unresponsive: boolean;
     experimentalNativeRendererHangs: boolean;
     experimentalMainProcessHangs: boolean;
@@ -282,6 +290,10 @@ export function resolveOptions(
         processGone: {
             renderer: resolveGoneReasons(options.processGone?.renderer, native !== false),
             child: resolveGoneReasons(options.processGone?.child, native !== false),
+            defaults: {
+                renderer: options.processGone?.renderer === undefined,
+                child: options.processGone?.child === undefined,
+            },
         },
         unresponsive: options.unresponsive !== false,
         experimentalNativeRendererHangs: options.experimentalNativeRendererHangs === true,

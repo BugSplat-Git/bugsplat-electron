@@ -7,8 +7,8 @@ import {
     type IpcMainInvokeEvent,
     type WebContents,
 } from 'electron';
-import type { IdentityPatch, IdentitySnapshot } from '../shared/identity';
-import type { Logger } from '../shared/logger';
+import { emptyIdentity, type IdentityPatch, type IdentitySnapshot } from '../shared/identity';
+import { OnceLogger, type Logger } from '../shared/logger';
 import {
     CHANNELS,
     LIMITS,
@@ -87,16 +87,19 @@ function sanitizeAttachments(value: unknown): BugSplatAttachment[] {
     return attachments;
 }
 
-function sanitizeSerializedError(value: unknown): SerializedError | null {
+function sanitizeSerializedError(value: unknown, depth = 0): SerializedError | null {
     if (!isRecord(value) || typeof value.message !== 'string') {
         return null;
     }
+    const message = truncateUtf8(value.message, LIMITS.messageBytes);
     const error: SerializedError = {
         name: optionalString(value.name, 256) || 'Error',
-        message: truncateUtf8(value.message, LIMITS.messageBytes),
-        stack: optionalString(value.stack, LIMITS.stackBytes) || `Error: ${value.message}`,
+        message,
+        stack: optionalString(value.stack, LIMITS.stackBytes) || `Error: ${message}`,
     };
-    const cause = sanitizeSerializedError(value.cause);
+    // The renderer stops at LIMITS.causeDepth; a sender that doesn't must not overflow the stack.
+    const cause =
+        depth < LIMITS.causeDepth ? sanitizeSerializedError(value.cause, depth + 1) : null;
     if (cause) {
         error.cause = cause;
     }
@@ -164,14 +167,15 @@ export function validateIdentityPatch(raw: unknown): IdentityPatch | null {
     if (isRecord(raw.attributes)) {
         const attributes: Record<string, string | null> = {};
         for (const [key, value] of Object.entries(raw.attributes).slice(0, LIMITS.maxAttributes)) {
+            const name = truncateUtf8(key, 256);
             if (value === null) {
-                attributes[key] = null;
+                attributes[name] = null;
             } else if (
                 typeof value === 'string' ||
                 typeof value === 'number' ||
                 typeof value === 'boolean'
             ) {
-                attributes[key] = truncateUtf8(String(value), LIMITS.attributeValueBytes);
+                attributes[name] = truncateUtf8(String(value), LIMITS.attributeValueBytes);
             }
         }
         patch.attributes = attributes;
@@ -182,14 +186,17 @@ export function validateIdentityPatch(raw: unknown): IdentityPatch | null {
     return patch;
 }
 
-/** Default trust policy: only top-level frames may post or change identity. */
+/**
+ * Default trust policy: top-level frames of the app's windows may read the identity, change it
+ * and post reports. `<webview>` guests are left out: they usually show third-party content.
+ */
 export const trustTopLevelFrames: TrustSender = (event) => {
     const frame = event.senderFrame;
     if (!frame) {
         return false;
     }
     try {
-        return frame.parent === null;
+        return frame.parent === null && event.sender?.getType?.() !== 'webview';
     } catch {
         return false;
     }
@@ -297,9 +304,50 @@ export function installIpc(
     deps: IpcDeps = defaultDeps(),
 ): () => void {
     const options = client.resolvedOptions;
-    const trust = options.trustSender ?? trustTopLevelFrames;
+    const trustSender = options.trustSender ?? trustTopLevelFrames;
+    // A trustSender that throws trusts nobody.
+    const trust = (event: IpcMainEvent | IpcMainInvokeEvent): boolean => {
+        try {
+            return trustSender(event) === true;
+        } catch (error) {
+            logger.warn('trustSender threw; the sender was not trusted', error);
+            return false;
+        }
+    };
     const limiter = new KeyedRateLimiter(5, 1);
+    const updateLimiter = new KeyedRateLimiter(20, 5);
+    const once = new OnceLogger(logger);
+    const watched = new Set<string>();
+    // One bucket per webContents in each limiter; drop them when it goes away.
+    const limitKey = (sender: WebContents | undefined): string => {
+        const id = String(safe(() => sender?.id) ?? 'unknown');
+        if (sender && !watched.has(id)) {
+            watched.add(id);
+            safe(() =>
+                sender.once('destroyed', () => {
+                    watched.delete(id);
+                    limiter.forget(id);
+                    updateLimiter.forget(id);
+                }),
+            );
+        }
+        return id;
+    };
     const config = buildBridgeConfig(options, client.sdkVersion);
+    // webContents whose current main-frame document passed `trust` when it said hello. A
+    // navigation to another document revokes it until that document says hello and passes.
+    const trustedContents = new WeakSet<WebContents>();
+    const watchedContents = new WeakSet<WebContents>();
+    const trustUntilNavigation = (contents: WebContents): void => {
+        trustedContents.add(contents);
+        if (watchedContents.has(contents)) {
+            return;
+        }
+        watchedContents.add(contents);
+        // `did-navigate` fires for main-frame, cross-document commits only. A same-document
+        // navigation (pushState, a fragment) keeps the document and its origin.
+        safe(() => contents.on('did-navigate', () => trustedContents.delete(contents)));
+    };
 
     const onHello = (event: IpcMainEvent, request: unknown): void => {
         try {
@@ -312,10 +360,20 @@ export function installIpc(
                     `renderer preload speaks protocol v${hello.protocolVersion} but main speaks v${PROTOCOL_VERSION}; update both @bugsplat/electron bundles`,
                 );
             }
+            // The identity goes only to pages the app trusts; others get none, and no updates.
+            // Only the main frame decides for its window: all frames share one webContents.
+            const trusted = trust(event);
+            if (safe(() => event.senderFrame?.parent) === null) {
+                if (trusted) {
+                    trustUntilNavigation(event.sender);
+                } else {
+                    trustedContents.delete(event.sender);
+                }
+            }
             const response: HelloResponse = {
                 protocolVersion: PROTOCOL_VERSION,
                 config,
-                identity: client.store.get(),
+                identity: trusted ? client.store.get() : emptyIdentity(),
             };
             event.returnValue = response;
         } catch (error) {
@@ -333,8 +391,7 @@ export function installIpc(
             if (!request) {
                 return { error: 'invalid request', response: null };
             }
-            const senderId = String(safe(() => event.sender.id) ?? 'unknown');
-            if (!limiter.take(senderId)) {
+            if (!limiter.take(limitKey(safe(() => event.sender)))) {
                 return { error: 'rate limited', response: null };
             }
             const contextAttributes = senderContext(
@@ -369,6 +426,13 @@ export function installIpc(
             if (!trust(event)) {
                 return;
             }
+            if (!updateLimiter.take(limitKey(safe(() => event.sender)))) {
+                once.warnOnce(
+                    'update-rate-limited',
+                    'a renderer is changing the identity too often; some changes were dropped',
+                );
+                return;
+            }
             const patch = validateIdentityPatch(raw);
             if (patch) {
                 client.store.apply(patch);
@@ -382,7 +446,11 @@ export function installIpc(
     deps.ipcMain.handle(CHANNELS.post, onPost);
     deps.ipcMain.handle(CHANNELS.update, onUpdate);
     const unsubscribe = client.store.subscribe((snapshot) =>
-        broadcastIdentity(snapshot, safe(deps.getAllWebContents) ?? [], logger),
+        broadcastIdentity(
+            snapshot,
+            (safe(deps.getAllWebContents) ?? []).filter((wc) => trustedContents.has(wc)),
+            logger,
+        ),
     );
 
     return () => {

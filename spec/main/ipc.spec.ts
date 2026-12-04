@@ -5,7 +5,8 @@ import {
     validateIdentityPatch,
     validatePostRequest,
 } from '../../src/main/ipc';
-import { CHANNELS, PROTOCOL_VERSION } from '../../src/shared/protocol';
+import { emptyIdentity } from '../../src/shared/identity';
+import { CHANNELS, LIMITS, PROTOCOL_VERSION, type HelloResponse } from '../../src/shared/protocol';
 import { createTestClient, postedExceptions } from '../helpers/client';
 
 type Handler = (event: unknown, payload: unknown) => unknown;
@@ -158,10 +159,15 @@ describe('installIpc', () => {
     });
 
     it('applies identity updates from renderers and broadcasts to live contents', async () => {
-        const { handlers, event, contents, store } = setup();
-        const live = { isDestroyed: () => false, send: vi.fn() };
-        const dead = { isDestroyed: () => true, send: vi.fn() };
+        const { handlers, listeners, event, contents, store } = setup();
+        const live = { isDestroyed: () => false, send: vi.fn(), getType: () => 'window' };
+        const dead = { isDestroyed: () => true, send: vi.fn(), getType: () => 'window' };
         contents.push(live, dead);
+        for (const sender of [live, dead]) {
+            listeners.get(CHANNELS.hello)!(event({ sender }), {
+                protocolVersion: PROTOCOL_VERSION,
+            });
+        }
         await handlers.get(CHANNELS.update)!(event(), { email: 'r@x.y', attributes: { a: 1 } });
         expect(store.get()).toMatchObject({ email: 'r@x.y', attributes: { a: '1' } });
         expect(live.send).toHaveBeenCalledWith(CHANNELS.identity, {
@@ -174,12 +180,189 @@ describe('installIpc', () => {
         expect(store.get().email).toBe('r@x.y');
     });
 
+    it('keeps the identity from <webview> guests by default', async () => {
+        const { handlers, listeners, event, contents, store } = setup({ email: 'e@x.y' });
+        const guest = { isDestroyed: () => false, send: vi.fn(), getType: () => 'webview' };
+        contents.push(guest);
+        const hello = event({ sender: guest });
+        listeners.get(CHANNELS.hello)!(hello, { protocolVersion: PROTOCOL_VERSION });
+        expect((hello.returnValue as HelloResponse).identity).toEqual(emptyIdentity());
+
+        await handlers.get(CHANNELS.update)!(event({ sender: guest }), { email: 'guest@x.y' });
+        expect(store.get().email).toBe('e@x.y');
+        const posted = await handlers.get(CHANNELS.post)!(event({ sender: guest }), validRequest());
+        expect(posted).toEqual({ error: 'untrusted sender', response: null });
+
+        await handlers.get(CHANNELS.update)!(event(), { email: 'new@x.y' });
+        expect(guest.send).not.toHaveBeenCalled();
+    });
+
+    it('stops sending identity to a window whose new page is not trusted', async () => {
+        const { handlers, listeners, event, contents } = setup({
+            trustSender: (e: { sender: { getURL: () => string } }) =>
+                e.sender.getURL().startsWith('app://'),
+        });
+        let url = 'app://index.html';
+        const window = {
+            isDestroyed: () => false,
+            send: vi.fn(),
+            getType: () => 'window',
+            getURL: () => url,
+        };
+        contents.push(window);
+        listeners.get(CHANNELS.hello)!(event({ sender: window }), {
+            protocolVersion: PROTOCOL_VERSION,
+        });
+        await handlers.get(CHANNELS.update)!(event({ sender: window }), { email: 'a@x.y' });
+        expect(window.send).toHaveBeenCalledTimes(1);
+
+        url = 'https://third-party.example';
+        const hello = event({ sender: window });
+        listeners.get(CHANNELS.hello)!(hello, { protocolVersion: PROTOCOL_VERSION });
+        expect((hello.returnValue as HelloResponse).identity).toEqual(emptyIdentity());
+        await handlers.get(CHANNELS.update)!(event(), { email: 'b@x.y' });
+        expect(window.send).toHaveBeenCalledTimes(1);
+    });
+
+    function trackedWindow() {
+        const listeners = new Map<string, () => void>();
+        return {
+            isDestroyed: () => false,
+            send: vi.fn(),
+            getType: () => 'window',
+            getURL: () => 'app://index.html',
+            on: vi.fn((name: string, listener: () => void) => listeners.set(name, listener)),
+            emit: (name: string) => listeners.get(name)?.(),
+        };
+    }
+
+    it("revokes a window's trust when it navigates, until the new page says hello", async () => {
+        const { handlers, listeners, event, contents } = setup();
+        const window = trackedWindow();
+        contents.push(window);
+        const hello = () =>
+            listeners.get(CHANNELS.hello)!(event({ sender: window }), {
+                protocolVersion: PROTOCOL_VERSION,
+            });
+        hello();
+        await handlers.get(CHANNELS.update)!(event(), { email: 'a@x.y' });
+        expect(window.send).toHaveBeenCalledTimes(1);
+
+        // The new document never initializes the SDK, so it never says hello.
+        window.emit('did-navigate');
+        await handlers.get(CHANNELS.update)!(event(), { email: 'b@x.y' });
+        expect(window.send).toHaveBeenCalledTimes(1);
+
+        hello();
+        await handlers.get(CHANNELS.update)!(event(), { email: 'c@x.y' });
+        expect(window.send).toHaveBeenCalledTimes(2);
+        expect(window.on).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets only the main frame decide whether its window is trusted', async () => {
+        const { handlers, listeners, event, contents } = setup();
+        const window = trackedWindow();
+        contents.push(window);
+        listeners.get(CHANNELS.hello)!(event({ sender: window }), {
+            protocolVersion: PROTOCOL_VERSION,
+        });
+        const iframeHello = event({ sender: window, senderFrame: { parent: {} } });
+        listeners.get(CHANNELS.hello)!(iframeHello, { protocolVersion: PROTOCOL_VERSION });
+        expect((iframeHello.returnValue as HelloResponse).identity).toEqual(emptyIdentity());
+
+        await handlers.get(CHANNELS.update)!(event(), { email: 'a@x.y' });
+        expect(window.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('trusts nobody when trustSender throws', async () => {
+        const { handlers, event, store, logger } = setup({
+            email: 'e@x.y',
+            trustSender: () => {
+                throw new Error('bad policy');
+            },
+        });
+        await handlers.get(CHANNELS.update)!(event(), { email: 'x@x.y' });
+        expect(store.get().email).toBe('e@x.y');
+        expect(await handlers.get(CHANNELS.post)!(event(), validRequest())).toEqual({
+            error: 'untrusted sender',
+            response: null,
+        });
+        expect(logger.warn).toHaveBeenCalledWith(
+            '[bugsplat]',
+            expect.stringContaining('trustSender threw'),
+            expect.any(Error),
+        );
+    });
+
+    it('rate-limits identity updates per window and truncates attribute names', async () => {
+        const { handlers, event, store, logger } = setup();
+        for (let i = 0; i < 30; i++) {
+            await handlers.get(CHANNELS.update)!(event(), { attributes: { [`k${i}`]: 'v' } });
+        }
+        expect(Object.keys(store.get().attributes)).toHaveLength(20);
+        expect(logger.warn).toHaveBeenCalledWith(
+            '[bugsplat]',
+            expect.stringContaining('too often'),
+        );
+
+        const other = setup();
+        await other.handlers.get(CHANNELS.update)!(other.event(), {
+            attributes: { ['n'.repeat(1000)]: 'v' },
+        });
+        expect(Object.keys(other.store.get().attributes)[0]).toHaveLength(256);
+    });
+
+    it("drops a window's rate-limit buckets when it is destroyed", async () => {
+        const { handlers, event } = setup();
+        const destroyed = new Map<string, () => void>();
+        const sender = {
+            id: 42,
+            getURL: () => 'app://index.html',
+            getTitle: () => 'Title',
+            getType: () => 'window',
+            getOSProcessId: () => 1,
+            once: vi.fn((name: string, listener: () => void) => destroyed.set(name, listener)),
+        };
+        for (let i = 0; i < 6; i++) {
+            await handlers.get(CHANNELS.post)!(event({ sender }), validRequest());
+        }
+        const limited = await handlers.get(CHANNELS.post)!(event({ sender }), validRequest());
+        expect(limited).toEqual({ error: 'rate limited', response: null });
+        expect(sender.once).toHaveBeenCalledTimes(1);
+        destroyed.get('destroyed')!();
+        const again = await handlers.get(CHANNELS.post)!(event({ sender }), validRequest());
+        expect(again).not.toEqual({ error: 'rate limited', response: null });
+    });
+
     it('disposes handlers', () => {
         const { dispose, ipcMain } = setup();
         dispose();
         expect(ipcMain.removeHandler).toHaveBeenCalledWith(CHANNELS.post);
         expect(ipcMain.removeHandler).toHaveBeenCalledWith(CHANNELS.update);
         expect(ipcMain.removeListener).toHaveBeenCalledWith(CHANNELS.hello, expect.any(Function));
+    });
+});
+
+describe('validatePostRequest causes', () => {
+    it('keeps at most LIMITS.causeDepth causes, even for a cyclic chain', () => {
+        const error: Record<string, unknown> = { message: 'top', stack: 'Error: top' };
+        error.cause = error;
+        const request = validatePostRequest({ ...validRequest(), error })!;
+        let depth = 0;
+        for (let cause = request.error?.cause; cause; cause = cause.cause) {
+            depth += 1;
+        }
+        expect(depth).toBe(LIMITS.causeDepth);
+    });
+
+    it('builds the fallback stack from the truncated message', () => {
+        const request = validatePostRequest({
+            ...validRequest(),
+            error: { message: 'm'.repeat(LIMITS.messageBytes * 4) },
+        })!;
+        expect(request.error!.stack.length).toBeLessThanOrEqual(
+            LIMITS.messageBytes + 'Error: '.length,
+        );
     });
 });
 
