@@ -119,9 +119,6 @@ export async function installReplay(): Promise<void> {
             recorder.stop();
         }
     });
-    // A report for this error is on its way to main: get the events leading to it there first.
-    window.addEventListener('error', recorder.flush, true);
-    window.addEventListener('unhandledrejection', recorder.flush, true);
     window.addEventListener('pagehide', recorder.flush, true);
     if (ready.record) {
         recorder.start();

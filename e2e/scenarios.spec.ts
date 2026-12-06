@@ -427,7 +427,12 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
 
     it('session replay: the recording is on disk after a native crash in main', async () => {
         const running = launch('main-crash');
-        await running.exited;
+        // Older Electron on Linux may neither exit nor upload promptly after the crash.
+        await Promise.race([
+            running.exited,
+            crashpad.waitFor(undefined, 20_000),
+            new Promise((resolve) => setTimeout(resolve, 20_000)),
+        ]).catch(() => undefined);
         expectRecordingOnDisk(running);
     });
 
