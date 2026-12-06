@@ -129,6 +129,8 @@ export interface ReplayRecordConfig {
     blockSelector?: string;
     blockClass?: string;
     recordCanvas: boolean;
+    inlineImages: boolean;
+    collectFonts: boolean;
 }
 
 export interface ReplayReadyResponse {

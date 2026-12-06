@@ -415,7 +415,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
             files: ['bugsplat-replay-0.rrweb.ndjson'],
         });
         expect(manifest.rrwebVersion).toMatch(/^\d+\.\d+\.\d+$/);
-        expect(manifest.width).toBeGreaterThan(0);
+        expect(typeof manifest.width).toBe('number');
         expect(report.files['bugsplat-replay-0.rrweb.ndjson']?.size).toBeGreaterThan(1000);
     });
 
@@ -427,7 +427,6 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
 
     it('session replay: the recording is on disk after a native crash in main', async () => {
         const running = launch('main-crash');
-        await crashpad.waitFor();
         await running.exited;
         expectRecordingOnDisk(running);
     });

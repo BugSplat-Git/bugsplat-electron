@@ -137,6 +137,10 @@ export interface SessionReplayOptions {
     blockClass?: string;
     /** Record `<canvas>` content as sampled images. Default `false` (canvases replay blank). */
     recordCanvas?: boolean;
+    /** Embed same-origin images in the recording so they show in the player. Default `true`. */
+    inlineImages?: boolean;
+    /** Record fonts the page loads with the `FontFace` API. Default `true`. */
+    collectFonts?: boolean;
 }
 
 export interface ResolvedSessionReplayOptions {
@@ -148,6 +152,8 @@ export interface ResolvedSessionReplayOptions {
     blockSelector?: string;
     blockClass?: string;
     recordCanvas: boolean;
+    inlineImages: boolean;
+    collectFonts: boolean;
 }
 
 export interface BugSplatElectronOptions {
@@ -302,6 +308,8 @@ export function resolveSessionReplay(
         blockSelector: optionalString(options.blockSelector),
         blockClass: optionalString(options.blockClass),
         recordCanvas: options.recordCanvas === true,
+        inlineImages: options.inlineImages !== false,
+        collectFonts: options.collectFonts !== false,
     };
 }
 

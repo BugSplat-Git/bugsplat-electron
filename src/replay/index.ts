@@ -64,6 +64,9 @@ export function createRecorder(config: ReplayRecordConfig, deps: ReplayRecorderD
                 blockSelector: config.blockSelector,
                 blockClass: config.blockClass,
                 recordCanvas: config.recordCanvas,
+                inlineStylesheet: true,
+                inlineImages: config.inlineImages,
+                collectFonts: config.collectFonts,
                 ...(config.recordCanvas ? { sampling: { canvas: 2 } } : {}),
                 recordAfter: 'DOMContentLoaded',
             }) ?? undefined;

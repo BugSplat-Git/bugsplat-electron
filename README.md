@@ -246,6 +246,8 @@ init({
 | `maskTextSelector`, `maskTextClass` |         | Replace the text inside matching elements with `*`.                                               |
 | `blockSelector`, `blockClass`       |         | Record matching elements as empty boxes of the same size.                                         |
 | `recordCanvas`                      | `false` | Record `<canvas>` content as images sampled twice a second. Otherwise canvases replay blank.      |
+| `inlineImages`                      | `true`  | Embed same-origin images in each full snapshot so they show in the player.                        |
+| `collectFonts`                      | `true`  | Record fonts loaded with the `FontFace` API.                                                      |
 
 **What you add.** Nothing, when the SDK registers its preloads (the default). `init()` registers a second preload, `dist/replay.js`, only when `sessionReplay` is on; it works with `contextIsolation` and `sandbox`, and needs no Content Security Policy change. If you bundle the preload yourself (`preload: { register: false }`), also `import '@bugsplat/electron/replay'` from your preload.
 
@@ -259,7 +261,14 @@ init({
 - A main-process hang posted at the next launch carries the recording of the run that hung. At startup the SDK moves the previous run's recording to `<userData>/bugsplat/replay-previous` so it is never attached to the new run's reports.
 - Native crashes (minidumps) don't carry it: Electron's `crashReporter` can't attach files. The recording is still on disk after a native crash, in `replay` and then in `replay-previous` after the next launch.
 
-**Limits.** rrweb runs in the preload's isolated world. It sees the DOM, mutations, scrolling, mouse and input events, but not CSS rules a page adds with `CSSStyleSheet.insertRule()` after a segment's full snapshot; those appear at the next snapshot. Images and fonts loaded from `file://` or a custom protocol are referenced by URL and do not load in the player. `<webview>` guests and pages that fail `trustSender` are never recorded.
+**What looks different in the replay.** The player loads nothing from the network or from your app, so images and styles show only if the recording contains them. Stylesheets and same-origin images (including `file://` and custom protocols such as `app://`) are embedded at every full snapshot; images embedded this way add their size to each segment (about 700 KB per segment for 1 MB of PNGs in our measurements, well under the 5 MB cap). The rest differs:
+
+- Cross-origin images, video, iframes from other origins and anything referenced by CSS `url()` or `@import` (background images, web fonts declared with `@font-face`) don't load. Text uses fallback fonts.
+- `<canvas>` and WebGL content is blank unless `recordCanvas` is on.
+- Input values are `*` (`maskAllInputs`), and masked or blocked elements appear as configured.
+- Nothing is recorded while paused, and the replay jumps to the snapshot taken on resume.
+
+**Limits.** rrweb runs in the preload's isolated world. It sees the DOM, mutations, scrolling, mouse and input events, but not CSS rules a page adds with `CSSStyleSheet.insertRule()` after a segment's full snapshot (those appear at the next snapshot), nor fonts a page script loads with `FontFace`. `<webview>` guests and pages that fail `trustSender` are never recorded.
 
 ## Identity and attributes
 

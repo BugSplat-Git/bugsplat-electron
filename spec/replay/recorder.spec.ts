@@ -19,6 +19,8 @@ function setup() {
             maskAllInputs: true,
             blockClass: 'private',
             recordCanvas: false,
+            inlineImages: true,
+            collectFonts: true,
         },
         { send, record: record as never, setTimeout: (fn) => timers.push(fn) },
     );
@@ -43,6 +45,9 @@ describe('replay recorder', () => {
             maskAllInputs: true,
             blockClass: 'private',
             recordCanvas: false,
+            inlineStylesheet: true,
+            inlineImages: true,
+            collectFonts: true,
             recordAfter: 'DOMContentLoaded',
         });
         emit({ type: 4, data: { width: 1, height: 1 }, timestamp: 1 });

@@ -169,6 +169,8 @@ describe('resolveSessionReplay', () => {
             blockSelector: undefined,
             blockClass: undefined,
             recordCanvas: false,
+            inlineImages: true,
+            collectFonts: true,
         });
     });
 
