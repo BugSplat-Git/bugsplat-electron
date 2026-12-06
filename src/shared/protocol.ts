@@ -12,6 +12,14 @@ export const CHANNELS = {
     post: 'bugsplat:post',
     /** renderer → main, `ipcRenderer.invoke`. */
     update: 'bugsplat:update',
+    /** renderer → main, `ipcRenderer.invoke`, `{ paused: boolean }`. */
+    replay: 'bugsplat:replay',
+    /** replay preload → main, `ipcRenderer.invoke`, answered with `ReplayReadyResponse | null`. */
+    replayReady: 'bugsplat:replay-ready',
+    /** replay preload → main, `ipcRenderer.send`, serialized rrweb events (`string[]`). */
+    replayEvents: 'bugsplat:replay-events',
+    /** main → replay preload, `ReplayControlMessage`. */
+    replayControl: 'bugsplat:replay-control',
     /** main → frame, `webFrameMain.send`. */
     identity: 'bugsplat:identity',
 } as const;
@@ -113,6 +121,25 @@ export interface PostResult {
     response: unknown;
 }
 
+export interface ReplayRecordConfig {
+    checkoutEveryMs: number;
+    maskAllInputs: boolean;
+    maskTextSelector?: string;
+    maskTextClass?: string;
+    blockSelector?: string;
+    blockClass?: string;
+    recordCanvas: boolean;
+}
+
+export interface ReplayReadyResponse {
+    config: ReplayRecordConfig;
+    record: boolean;
+}
+
+export interface ReplayControlMessage {
+    record: boolean;
+}
+
 export interface IdentityMessage {
     identity: IdentitySnapshot;
 }
@@ -129,6 +156,8 @@ export interface BugSplatBridge {
     onIdentity(listener: (snapshot: IdentitySnapshot) => void): () => void;
     post(request: PostRequest): Promise<PostResult>;
     update(patch: IdentityPatch): Promise<void>;
+    /** Pause or resume session replay capture in the main process. Absent in older preloads. */
+    setSessionReplayPaused?(paused: boolean): Promise<void>;
     /** Called by the renderer SDK once it owns error capture; the preload stops its fallback capture. */
     claim(): void;
 }

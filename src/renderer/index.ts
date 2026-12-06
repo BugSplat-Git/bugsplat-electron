@@ -145,6 +145,15 @@ export class BugSplatRenderer extends BugSplat {
         });
     }
 
+    /** Pause session replay capture in the main process (no effect without the preload bridge). */
+    pauseSessionReplay(): Promise<void> {
+        return this.bridge?.setSessionReplayPaused?.(true) ?? Promise.resolve();
+    }
+
+    resumeSessionReplay(): Promise<void> {
+        return this.bridge?.setSessionReplayPaused?.(false) ?? Promise.resolve();
+    }
+
     override setDefaultAppKey(appKey: string): void {
         this.setAppKey(appKey);
     }

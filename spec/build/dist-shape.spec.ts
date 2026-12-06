@@ -14,6 +14,14 @@ describe.skipIf(!existsSync(dist))('dist shape', () => {
         expect(preload).toContain('bugsplat:hello');
     });
 
+    it('ships a session replay preload with rrweb inlined that only requires electron', () => {
+        const replay = read('replay.js');
+        const requires = [...replay.matchAll(/require\((['"])([^'"]+)\1\)/g)].map((m) => m[2]);
+        expect(new Set(requires)).toEqual(new Set(['electron']));
+        expect(replay).toContain('bugsplat:replay-events');
+        expect(replay).toMatch(/Includes rrweb \d+\.\d+\.\d+/);
+    });
+
     it('ships an IIFE renderer bundle exposing BugSplatElectron', () => {
         const iife = read('renderer.global.js');
         expect(iife).toMatch(/var BugSplatElectron\s*=/);

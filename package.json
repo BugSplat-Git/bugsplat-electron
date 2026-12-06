@@ -24,7 +24,8 @@
         "unhandled",
         "exception",
         "oom",
-        "unresponsive"
+        "unresponsive",
+        "session-replay"
     ],
     "main": "./dist/main.js",
     "module": "./dist/main.mjs",
@@ -65,6 +66,10 @@
             "types": "./dist/preload.d.ts",
             "default": "./dist/preload.js"
         },
+        "./replay": {
+            "types": "./dist/replay.d.ts",
+            "default": "./dist/replay.js"
+        },
         "./package.json": "./package.json"
     },
     "typesVersions": {
@@ -77,11 +82,15 @@
             ],
             "preload": [
                 "./dist/preload.d.ts"
+            ],
+            "replay": [
+                "./dist/replay.d.ts"
             ]
         }
     },
     "sideEffects": [
-        "./dist/preload.js"
+        "./dist/preload.js",
+        "./dist/replay.js"
     ],
     "files": [
         "dist"
@@ -142,6 +151,7 @@
         "happy-dom": "^21.0.4",
         "prettier": "^3.10.1",
         "publint": "^0.3.25",
+        "rrweb": "2.3.1",
         "semantic-release": "^25.0.9",
         "tsup": "^9.0.0",
         "typescript": "^5.9.3",

@@ -53,7 +53,7 @@ async function parseMultipart(
         }
         const head = Buffer.from(await value.slice(0, 4).arrayBuffer()).toString('latin1');
         const file: CapturedFile = { name: value.name, size: value.size, magic: head };
-        if (value.size < 64 * 1024 && !value.type.includes('octet')) {
+        if (value.size < 64 * 1024 && (!value.type.includes('octet') || name.endsWith('.json'))) {
             file.text = await value.text();
         }
         files[name] = file;

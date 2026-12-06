@@ -170,3 +170,13 @@ identityForm.addEventListener('submit', (event) => {
 client.onIdentity((identity) =>
     log(`identity from main: seq ${identity.seq}, email ${identity.email || '-'}`),
 );
+
+// Stop recording while sensitive content is on screen; resuming starts a fresh snapshot.
+const replayToggle = document.getElementById('replay-toggle') as HTMLButtonElement;
+let replayPaused = false;
+replayToggle.addEventListener('click', () => {
+    replayPaused = !replayPaused;
+    void (replayPaused ? client.pauseSessionReplay() : client.resumeSessionReplay());
+    replayToggle.textContent = replayPaused ? 'Resume session replay' : 'Pause session replay';
+    log(replayPaused ? 'session replay paused' : 'session replay resumed');
+});
