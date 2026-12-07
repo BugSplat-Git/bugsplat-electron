@@ -189,7 +189,12 @@ export class NativeUploader {
                 (dump) =>
                     dump.mtimeMs >= since && this.isPending(dump.id) && !this.busy.has(dump.id),
             );
-            this.deps.logger.log('DIAG dumps', JSON.stringify(await listDumps(this.deps.databasePath)), since, this.now());
+            this.deps.logger.log(
+                'DIAG dumps',
+                JSON.stringify(await listDumps(this.deps.databasePath)),
+                since,
+                this.now(),
+            );
             const ready = dumps.filter(
                 (dump) => this.now() - dump.mtimeMs >= NATIVE_UPLOAD_LIMITS.settleMs,
             );
