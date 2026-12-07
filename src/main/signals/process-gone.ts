@@ -55,11 +55,21 @@ export function installProcessGone(
                 MINIDUMP_REASONS.includes(reason as GoneReason))) &&
         limiter.take(reason);
 
+    // The dump of a crashed process carries the recording, so its companion report doesn't.
+    const companionReplay = (reason: string) =>
+        client.nativeUploader && MINIDUMP_REASONS.includes(reason as GoneReason) ? [] : undefined;
+    const uploadDump = (reason: string): void => {
+        if (client.nativeUploader && reason !== 'clean-exit' && reason !== 'killed') {
+            void client.nativeUploader.onProcessGone().catch(() => undefined);
+        }
+    };
+
     const onRenderGone = (
         _event: unknown,
         contents: WebContents,
         details: RenderGoneDetails,
     ): void => {
+        uploadDump(details.reason);
         try {
             if (!shouldReport(options.renderer, options.defaults.renderer, details.reason)) {
                 return;
@@ -82,6 +92,7 @@ export function installProcessGone(
                     'bugsplat.exitCode': String(details.exitCode),
                     ...context,
                 },
+                replay: companionReplay(details.reason),
             });
         } catch (error) {
             logger.error('render-process-gone handler failed', error);
@@ -89,6 +100,7 @@ export function installProcessGone(
     };
 
     const onChildGone = (_event: unknown, details: ChildGoneDetails): void => {
+        uploadDump(details.reason);
         try {
             if (!shouldReport(options.child, options.defaults.child, details.reason)) {
                 return;
@@ -111,6 +123,7 @@ export function installProcessGone(
                 origin: 'child-process-gone',
                 error: goneError('ChildProcessGone', message, details.reason, 'child-process-gone'),
                 contextAttributes: attributes,
+                replay: companionReplay(details.reason),
             });
         } catch (error) {
             logger.error('child-process-gone handler failed', error);

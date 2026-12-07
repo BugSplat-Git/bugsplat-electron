@@ -1,4 +1,7 @@
 import { app, crashReporter } from 'electron';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getClient, init, registerInitStep, resetForTests } from '../../src/main/init';
 import type { Logger } from '../../src/shared/logger';
@@ -34,6 +37,66 @@ describe('init', () => {
         client.removeAttribute('plan');
         expect(crashReporter.removeExtraParameter).toHaveBeenCalledWith('plan');
         expect(getClient()).toBe(client);
+    });
+
+    describe('native uploads with session replay', () => {
+        const startOptions = () =>
+            (crashReporter.start as ReturnType<typeof vi.fn>).mock.calls[0][0];
+        beforeEach(() => {
+            const root = mkdtempSync(join(tmpdir(), 'bugsplat-init-'));
+            vi.mocked(app.getPath).mockImplementation((name) => join(root, name));
+            vi.mocked(app.setPath).mockClear();
+        });
+        afterEach(() => vi.mocked(app.getPath).mockImplementation(() => '/tmp/fake'));
+
+        it('leaves Crashpad uploading, and creates no uploader, when replay is off', () => {
+            const client = init({ database: 'fred', main: quiet, logger: null });
+            expect(startOptions().uploadToServer).toBe(true);
+            expect(app.setPath).not.toHaveBeenCalled();
+            expect(client.nativeUploader).toBeNull();
+        });
+
+        it('leaves Crashpad uploading when attachToNativeCrashes is false', () => {
+            const client = init({
+                database: 'fred',
+                sessionReplay: { attachToNativeCrashes: false },
+                main: quiet,
+                logger: null,
+            });
+            expect(startOptions().uploadToServer).toBe(true);
+            expect(app.setPath).not.toHaveBeenCalled();
+            expect(client.nativeUploader).toBeNull();
+        });
+
+        it('uploads nothing when native.uploadToServer is false', () => {
+            const client = init({
+                database: 'fred',
+                sessionReplay: true,
+                native: { uploadToServer: false },
+                main: quiet,
+                logger: null,
+            });
+            expect(startOptions().uploadToServer).toBe(false);
+            expect(client.nativeUploader).toBeNull();
+        });
+
+        it('keeps dumps in a database of its own and uploads them itself when replay is on', () => {
+            const client = init({
+                database: 'fred',
+                sessionReplay: true,
+                main: quiet,
+                logger: null,
+            });
+            expect(startOptions().uploadToServer).toBe(false);
+            expect(startOptions().submitURL).toBe(
+                'https://fred.bugsplat.com/post/electron/v2/crash.php',
+            );
+            expect(app.setPath).toHaveBeenCalledWith(
+                'crashDumps',
+                expect.stringMatching(/crashDumps[\\/]bugsplat-replay$/),
+            );
+            expect(client.nativeUploader).not.toBeNull();
+        });
     });
 
     it('re-issues crash keys once the app is ready', async () => {

@@ -141,6 +141,12 @@ export interface SessionReplayOptions {
     inlineImages?: boolean;
     /** Record fonts the page loads with the `FontFace` API. Default `true`. */
     collectFonts?: boolean;
+    /**
+     * Send native crash dumps with the recording. Default `true`: the SDK uploads the dumps in
+     * place of Crashpad, and a main-process crash arrives at the next launch. `false` keeps
+     * Crashpad's direct upload, and native crash reports carry no recording.
+     */
+    attachToNativeCrashes?: boolean;
 }
 
 export interface ResolvedSessionReplayOptions {
@@ -154,6 +160,7 @@ export interface ResolvedSessionReplayOptions {
     recordCanvas: boolean;
     inlineImages: boolean;
     collectFonts: boolean;
+    attachToNativeCrashes: boolean;
 }
 
 export interface BugSplatElectronOptions {
@@ -310,7 +317,19 @@ export function resolveSessionReplay(
         recordCanvas: options.recordCanvas === true,
         inlineImages: options.inlineImages !== false,
         collectFonts: options.collectFonts !== false,
+        attachToNativeCrashes: options.attachToNativeCrashes !== false,
     };
+}
+
+/** Whether the SDK uploads native crash dumps itself, with the session replay recording. */
+export function usesSdkNativeUpload(options: ResolvedOptions): boolean {
+    return (
+        !!options.database &&
+        options.native !== false &&
+        options.native.uploadToServer &&
+        options.sessionReplay !== false &&
+        options.sessionReplay.attachToNativeCrashes
+    );
 }
 
 export function resolveOptions(

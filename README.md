@@ -238,16 +238,17 @@ init({
 });
 ```
 
-| Option                              | Default | Description                                                                                       |
-| ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
-| `checkoutEveryMs`                   | `15000` | How often a new segment starts with a full snapshot. Two segments are kept.                       |
-| `maxSegmentBytes`                   | 5 MB    | Size cap per segment. Past it, events are dropped until the next segment and a warning is logged. |
-| `maskAllInputs`                     | `true`  | Replace the value of every input with `*`.                                                        |
-| `maskTextSelector`, `maskTextClass` |         | Replace the text inside matching elements with `*`.                                               |
-| `blockSelector`, `blockClass`       |         | Record matching elements as empty boxes of the same size.                                         |
-| `recordCanvas`                      | `false` | Record `<canvas>` content as images sampled twice a second. Otherwise canvases replay blank.      |
-| `inlineImages`                      | `true`  | Embed same-origin images in each full snapshot so they show in the player.                        |
-| `collectFonts`                      | `true`  | Record fonts loaded with the `FontFace` API.                                                      |
+| Option                              | Default | Description                                                                                                                                                 |
+| ----------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checkoutEveryMs`                   | `15000` | How often a new segment starts with a full snapshot. Two segments are kept.                                                                                 |
+| `maxSegmentBytes`                   | 5 MB    | Size cap per segment. Past it, events are dropped until the next segment and a warning is logged.                                                           |
+| `maskAllInputs`                     | `true`  | Replace the value of every input with `*`.                                                                                                                  |
+| `maskTextSelector`, `maskTextClass` |         | Replace the text inside matching elements with `*`.                                                                                                         |
+| `blockSelector`, `blockClass`       |         | Record matching elements as empty boxes of the same size.                                                                                                   |
+| `recordCanvas`                      | `false` | Record `<canvas>` content as images sampled twice a second. Otherwise canvases replay blank.                                                                |
+| `inlineImages`                      | `true`  | Embed same-origin images in each full snapshot so they show in the player.                                                                                  |
+| `collectFonts`                      | `true`  | Record fonts loaded with the `FontFace` API.                                                                                                                |
+| `attachToNativeCrashes`             | `true`  | Send minidumps with the recording; see [Native crashes](#native-crashes-with-session-replay). `false` leaves the upload to Crashpad, without the recording. |
 
 **What you add.** Nothing, when the SDK registers its preloads (the default). `init()` registers a second preload, `dist/replay.js`, only when `sessionReplay` is on; it works with `contextIsolation` and `sandbox`, and needs no Content Security Policy change. If you bundle the preload yourself (`preload: { register: false }`), also `import '@bugsplat/electron/replay'` from your preload.
 
@@ -259,7 +260,14 @@ init({
 
 - JavaScript errors in main and renderers, `post()` calls, renderer hangs, main-process hangs and process-gone reports, on every platform.
 - A main-process hang posted at the next launch carries the recording of the run that hung. At startup the SDK moves the previous run's recording to `<userData>/bugsplat/replay-previous` so it is never attached to the new run's reports.
-- Native crashes (minidumps) don't carry it: Electron's `crashReporter` can't attach files. The recording is still on disk after a native crash, in `replay` and then in `replay-previous` after the next launch.
+- Native crashes (minidumps) of the main, renderer, GPU and utility processes, as described below.
+
+<a id="native-crashes-with-session-replay"></a>**Native crashes.** Electron's `crashReporter` can't attach files to a minidump, so with session replay on, the SDK sends minidumps itself. It starts `crashReporter` with `uploadToServer: false` and a crash dump folder of its own (`bugsplat-replay` inside `app.getPath('crashDumps')`), and posts each minidump with the recording to the same URL and with the same fields Crashpad would have used.
+
+- A renderer, GPU or utility process crash is sent as soon as Electron reports the process gone, with the recording as it is then. The process-gone report sent for that crash, if you turned one on, carries no recording, so it isn't sent twice.
+- A main-process crash is sent at the next launch, a few seconds after the app is ready, with the crashed run's recording. **If the app is never opened again, the crash is never reported.** That is the trade-off; set `attachToNativeCrashes: false` to keep Crashpad's immediate upload, without the recording.
+- Each minidump is sent once. Failed uploads are retried twice in the same run (after 2 and 10 seconds), then at up to 5 launches. At most 5 minidumps from earlier runs are sent per launch, newest first, and minidumps older than 7 days are not sent.
+- `beforePost` doesn't see native crashes, as without session replay. `native.uploadToServer: false` still means nothing is uploaded.
 
 **What looks different in the replay.** The player loads nothing from the network or from your app, so images and styles show only if the recording contains them. Stylesheets and same-origin images (including `file://` and custom protocols such as `app://`) are embedded at every full snapshot; images embedded this way add their size to each segment (about 700 KB per segment for 1 MB of PNGs in our measurements, well under the 5 MB cap). The rest differs:
 

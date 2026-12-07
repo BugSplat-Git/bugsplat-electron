@@ -139,4 +139,30 @@ describe('installProcessGone', () => {
         expect(app.listenerCount('render-process-gone')).toBe(0);
         expect(app.listenerCount('child-process-gone')).toBe(0);
     });
+
+    describe('with the SDK uploading native dumps', () => {
+        const withUploader = (processGone = {}) => {
+            const test = setup(processGone);
+            const onProcessGone = vi.fn(async () => 1);
+            test.client.nativeUploader = { onProcessGone } as never;
+            return { ...test, onProcessGone };
+        };
+
+        it('sends the dump of a crashed renderer or child process', () => {
+            const { app, onProcessGone } = withUploader();
+            app.emit('render-process-gone', {}, wc(), { reason: 'crashed', exitCode: 11 });
+            app.emit('child-process-gone', {}, { type: 'GPU', reason: 'oom', exitCode: -1 });
+            app.emit('render-process-gone', {}, wc(), { reason: 'clean-exit', exitCode: 0 });
+            app.emit('render-process-gone', {}, wc(), { reason: 'killed', exitCode: 0 });
+            expect(onProcessGone).toHaveBeenCalledTimes(2);
+        });
+
+        it('leaves the recording off companion reports of processes that leave a dump', () => {
+            const { app, report } = withUploader({ renderer: ['crashed', 'abnormal-exit'] });
+            app.emit('render-process-gone', {}, wc(), { reason: 'crashed', exitCode: 11 });
+            app.emit('render-process-gone', {}, wc(), { reason: 'abnormal-exit', exitCode: 1 });
+            expect(report.mock.calls[0][0].replay).toEqual([]);
+            expect(report.mock.calls[1][0].replay).toBeUndefined();
+        });
+    });
 });

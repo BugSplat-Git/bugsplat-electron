@@ -28,6 +28,7 @@ export const app = Object.assign(new EventEmitter(), {
     exit: vi.fn(),
     quit: vi.fn(),
     getPath: vi.fn(() => '/tmp/fake'),
+    setPath: vi.fn(),
     commandLine: {
         hasSwitch: vi.fn(() => false),
         getSwitchValue: vi.fn(() => ''),

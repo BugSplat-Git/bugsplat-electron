@@ -12,6 +12,7 @@ import type { Capabilities } from './capabilities';
 import type { IdentityStore } from './identity-store';
 import type { FetchLike, PendingReport, ResolvedOptions } from './options';
 import { mergeReportOptions, runBeforePost } from './report';
+import type { NativeUploader } from './native-upload';
 import type { SessionReplay } from './session-replay';
 import { injectFetch, readFileAttachments } from './transport';
 
@@ -68,6 +69,8 @@ export class BugSplatElectron extends BugSplat {
     nativeStarted = false;
     /** @internal Set by `init()` when `sessionReplay` is on. */
     sessionReplay: SessionReplay | null = null;
+    /** @internal Set by `init()` when the SDK uploads native crash dumps itself. */
+    nativeUploader: NativeUploader | null = null;
     private additionalFilePaths: string[];
     private readonly deps: ClientDeps;
 
