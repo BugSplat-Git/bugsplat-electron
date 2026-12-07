@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -79,7 +79,30 @@ export function launchExample(options: LaunchOptions): RunningApp {
         save: (name) => {
             mkdirSync(artifactsDir, { recursive: true });
             const safeName = name.replace(/[^a-z0-9-]+/gi, '_');
-            writeFileSync(join(artifactsDir, `${safeName}.log`), output);
+            writeFileSync(
+                join(artifactsDir, `${safeName}.log`),
+                `${output}\n--- userData ---\n${listFiles(userData).join('\n')}\n`,
+            );
         },
     };
+}
+
+function listFiles(directory: string, prefix = ''): string[] {
+    let entries: string[];
+    try {
+        entries = readdirSync(directory);
+    } catch {
+        return [];
+    }
+    return entries.flatMap((name) => {
+        const path = join(directory, name);
+        const stat = statSync(path, { throwIfNoEntry: false });
+        if (!stat) {
+            return [];
+        }
+        const label = `${prefix}${name}`;
+        return stat.isDirectory()
+            ? [`${label}/`, ...listFiles(path, `${label}/`)]
+            : [`${label} ${stat.size} ${stat.mtime.toISOString()}`];
+    });
 }

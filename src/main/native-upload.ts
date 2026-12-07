@@ -204,6 +204,11 @@ export class NativeUploader {
             }
             await this.sleep(500);
         }
+        if (!sent) {
+            this.deps.logger.log(
+                `no crash dump written since ${new Date(since).toISOString()} to send`,
+            );
+        }
         return sent;
     }
 
