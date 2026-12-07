@@ -320,6 +320,25 @@ describe('NativeUploader', () => {
         expect(test.posted).toHaveLength(1);
     });
 
+    it('sends a dump written during the run as soon as it appears', async () => {
+        const test = setup();
+        mkdirSync(join(test.database, 'completed'), { recursive: true });
+        const uploader = test.uploader();
+        const stop = uploader.watch();
+        try {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            test.addDump(3, 0);
+            const deadline = Date.now() + 5_000;
+            while (!test.posted.length && Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+        } finally {
+            stop();
+        }
+        expect(test.posted).toHaveLength(1);
+        expect(test.posted[0].files[REPLAY_MANIFEST]).toBe('{"current":true}');
+    });
+
     it('stops looking for a dump that never appears', async () => {
         const test = setup();
         expect(await test.uploader().onProcessGone()).toBe(0);

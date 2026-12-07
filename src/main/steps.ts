@@ -113,6 +113,7 @@ export function defaultSteps(): InitStep[] {
                 void app
                     .whenReady()
                     .then(() => {
+                        uploader.watch();
                         setTimeout(
                             () => void uploader.uploadEarlierDumps().catch(() => undefined),
                             NATIVE_UPLOAD_LIMITS.startupDelayMs,

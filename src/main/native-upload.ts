@@ -1,5 +1,5 @@
 import type { BugSplatAttachment } from 'bugsplat';
-import { promises as fs } from 'node:fs';
+import { promises as fs, watch as watchFiles, type FSWatcher } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
@@ -175,6 +175,46 @@ export class NativeUploader {
         }
         await this.prune();
         return sent;
+    }
+
+    /** Send dumps written during this run as they appear, for processes whose exit Electron doesn't report. */
+    watch(): () => void {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let watcher: FSWatcher | null = null;
+        try {
+            watcher = watchFiles(this.deps.databasePath, { recursive: true }, (_event, name) => {
+                const path = String(name ?? '');
+                if (!path.endsWith('.dmp') || path.split(/[\\/]/)[0] === 'new') {
+                    return;
+                }
+                clearTimeout(timer);
+                timer = setTimeout(
+                    () => void this.uploadNewDumps().catch(() => undefined),
+                    NATIVE_UPLOAD_LIMITS.settleMs,
+                );
+            });
+            watcher.on('error', () => watcher?.close());
+            watcher.unref();
+        } catch (error) {
+            this.deps.logger.warn('cannot watch for new crash dumps', error);
+        }
+        return () => {
+            clearTimeout(timer);
+            watcher?.close();
+        };
+    }
+
+    private async uploadNewDumps(): Promise<void> {
+        await this.loaded;
+        const dumps = (await listDumps(this.deps.databasePath)).filter(
+            (dump) =>
+                dump.mtimeMs >= this.launchedAt &&
+                this.isPending(dump.id) &&
+                !this.busy.has(dump.id),
+        );
+        for (const dump of dumps) {
+            await this.enqueue(dump, this.deps.currentReplay);
+        }
     }
 
     /** A child process went away: send its dump, if one appears, with the current recording. */
