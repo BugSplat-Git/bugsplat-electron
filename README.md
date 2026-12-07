@@ -264,7 +264,7 @@ init({
 
 <a id="native-crashes-with-session-replay"></a>**Native crashes.** Electron's `crashReporter` can't attach files to a minidump, so with session replay on, the SDK sends minidumps itself. It starts `crashReporter` with `uploadToServer: false` and a crash dump folder of its own (`bugsplat-replay` inside `app.getPath('crashDumps')`), and posts each minidump with the recording to the same URL and with the same fields Crashpad would have used.
 
-- A renderer, GPU or utility process crash is sent as soon as Electron reports the process gone, with the recording as it is then. The process-gone report sent for that crash, if you turned one on, carries no recording, so it isn't sent twice.
+- A renderer, GPU or utility process crash is sent as soon as its minidump is written, with the recording as it is then. The process-gone report sent for that crash, if you turned one on, carries no recording, so it isn't sent twice.
 - A main-process crash is sent at the next launch, a few seconds after the app is ready, with the crashed run's recording. **If the app is never opened again, the crash is never reported.** That is the trade-off; set `attachToNativeCrashes: false` to keep Crashpad's immediate upload, without the recording.
 - Each minidump is sent once. Failed uploads are retried twice in the same run (after 2 and 10 seconds), then at up to 5 launches. At most 5 minidumps from earlier runs are sent per launch, newest first, and minidumps older than 7 days are not sent.
 - `beforePost` doesn't see native crashes, as without session replay. `native.uploadToServer: false` still means nothing is uploaded.
