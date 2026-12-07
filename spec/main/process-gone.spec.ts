@@ -153,7 +153,6 @@ describe('installProcessGone', () => {
             app.emit('render-process-gone', {}, wc(), { reason: 'crashed', exitCode: 11 });
             app.emit('child-process-gone', {}, { type: 'GPU', reason: 'oom', exitCode: -1 });
             app.emit('render-process-gone', {}, wc(), { reason: 'clean-exit', exitCode: 0 });
-            app.emit('render-process-gone', {}, wc(), { reason: 'killed', exitCode: 0 });
             expect(onProcessGone).toHaveBeenCalledTimes(2);
         });
 

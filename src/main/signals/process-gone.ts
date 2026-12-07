@@ -59,7 +59,7 @@ export function installProcessGone(
     const companionReplay = (reason: string) =>
         client.nativeUploader && MINIDUMP_REASONS.includes(reason as GoneReason) ? [] : undefined;
     const uploadDump = (reason: string): void => {
-        if (client.nativeUploader && reason !== 'clean-exit' && reason !== 'killed') {
+        if (client.nativeUploader && reason !== 'clean-exit') {
             void client.nativeUploader.onProcessGone().catch(() => undefined);
         }
     };
