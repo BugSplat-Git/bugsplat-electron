@@ -179,6 +179,7 @@ export class NativeUploader {
 
     /** A child process went away: send its dump, if one appears, with the current recording. */
     async onProcessGone(): Promise<number> {
+        this.deps.logger.log('DIAG gone');
         await this.loaded;
         const since = Math.max(this.launchedAt, this.now() - 5_000);
         const deadline = this.now() + NATIVE_UPLOAD_LIMITS.processGoneWaitMs;
@@ -188,6 +189,7 @@ export class NativeUploader {
                 (dump) =>
                     dump.mtimeMs >= since && this.isPending(dump.id) && !this.busy.has(dump.id),
             );
+            this.deps.logger.log('DIAG dumps', JSON.stringify(await listDumps(this.deps.databasePath)), since, this.now());
             const ready = dumps.filter(
                 (dump) => this.now() - dump.mtimeMs >= NATIVE_UPLOAD_LIMITS.settleMs,
             );
@@ -236,6 +238,7 @@ export class NativeUploader {
         }
         const data = await fs.readFile(dump.path).catch(() => null);
         const info = data ? readMinidumpUploadInfo(new Uint8Array(data)) : null;
+        this.deps.logger.log('DIAG read', data?.length, !!info);
         if (!data || !info) {
             if (this.now() - dump.mtimeMs > 60_000) {
                 this.deps.logger.warn(`skipping an unreadable crash dump: ${basename(dump.path)}`);
@@ -252,6 +255,7 @@ export class NativeUploader {
         this.attempted.add(dump.id);
         await this.mark(dump.id, 'trying', runs);
         const attachments = await replay().catch(() => [] as BugSplatAttachment[]);
+        this.deps.logger.log('DIAG replay', attachments.length);
         const form = buildUploadForm(
             info.parameters,
             { id: dump.id, data: new Uint8Array(data) },
@@ -273,6 +277,7 @@ export class NativeUploader {
             }
             try {
                 const response = await this.deps.fetch(url, { method: 'POST', headers, body });
+                this.deps.logger.log('DIAG response', response.status);
                 if (response.ok) {
                     await this.mark(dump.id, 'sent', runs);
                     return true;
