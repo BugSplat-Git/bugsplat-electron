@@ -22,7 +22,7 @@ export type {
     PendingReport,
     BeforePostHook,
     TrustSender,
-    SessionReplayOptions,
+    ReplayOptions,
     BreadcrumbsOptions,
     AutomaticBreadcrumbs,
     Breadcrumb,

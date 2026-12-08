@@ -19,7 +19,7 @@ export function sessionStartMs(): number {
 }
 
 /**
- * The one clock for breadcrumbs and the session replay recording: the wall clock read once,
+ * The one clock for breadcrumbs and the replay recording: the wall clock read once,
  * then the monotonic clock, so a clock change mid-session cannot reorder anything.
  */
 export function sessionNowMs(): number {

@@ -65,14 +65,14 @@ let claims = 0;
 export const PENDING_REPLAY_WINDOW_MS = 120_000;
 
 /**
- * At the next launch, the recording the hung run left (moved aside by session replay at
+ * At the next launch, the recording the hung run left (moved aside by replay at
  * `init()`), if it was last written shortly before the pending file.
  */
 async function previousRunReplay(
     client: BugSplatElectron,
     claim: string,
 ): Promise<BugSplatAttachment[]> {
-    const previous = client.sessionReplay?.previousDirectory;
+    const previous = client.replay?.previousDirectory;
     if (!previous) {
         return [];
     }
@@ -255,7 +255,7 @@ export function installMainUnresponsive(
         // beforePost and a custom transport only exist on main: never bypass them.
         workerMayPost: !resolved.beforePost && resolved.transport === 'node',
         pendingPath: deps.pendingPath,
-        replayDirectory: client.sessionReplay?.directory,
+        replayDirectory: client.replay?.directory,
         breadcrumbsDirectory: client.breadcrumbs?.directory,
     };
 

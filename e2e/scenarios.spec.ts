@@ -203,7 +203,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
 
     const fromCrashpad = (request: CapturedRequest): boolean =>
         /^Crashpad\//.test(String(request.headers['user-agent'] ?? ''));
-    const replayOff = { extraEnv: { BUGSPLAT_SESSION_REPLAY: '0' } };
+    const replayOff = { extraEnv: { BUGSPLAT_REPLAY: '0' } };
 
     it('main-crash: native crash in main uploads a minidump with identity crash keys', async () => {
         launch('main-crash', replayOff);
@@ -409,7 +409,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expect(recordedTypes(segment).slice(0, 2)).toEqual([4, 2]);
     };
 
-    it('session replay: a renderer error carries the rrweb recording of the window', async () => {
+    it('replay: a renderer error carries the rrweb recording of the window', async () => {
         launch('renderer-throw');
         const report = await js.waitFor(isCrash);
         const manifest = JSON.parse(report.files[REPLAY_MANIFEST]?.text ?? '{}');
@@ -425,7 +425,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expect(report.files['bugsplat-replay-0.rrweb.ndjson']?.size).toBeGreaterThan(1000);
     });
 
-    it('session replay: the recording is on disk after a renderer crash', async () => {
+    it('replay: the recording is on disk after a renderer crash', async () => {
         const running = launch('renderer-crash');
         await crashpad.waitFor();
         expectRecordingOnDisk(running);
@@ -439,7 +439,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         return running;
     };
 
-    it('session replay: the recording is on disk after a native crash in main', async () => {
+    it('replay: the recording is on disk after a native crash in main', async () => {
         expectRecordingOnDisk(await crashMain());
     });
 
@@ -453,7 +453,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expectRecordingAttached(crash);
     };
 
-    it('session replay: a renderer minidump is sent by the SDK with the recording, once', async () => {
+    it('replay: a renderer minidump is sent by the SDK with the recording, once', async () => {
         const running = launch('renderer-crash');
         const crash = await crashpad.waitFor();
         expectDumpWithRecording(crash);
@@ -472,7 +472,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         await crashpad.expectNone((request) => request !== crash, 8_000);
     }, 60_000);
 
-    it("session replay: a main-process minidump is sent at the next launch with the crashed run's recording", async () => {
+    it("replay: a main-process minidump is sent at the next launch with the crashed run's recording", async () => {
         const crashed = await crashMain();
         expect(crashpad.requests).toHaveLength(0);
         const crashedSegment = readFileSync(
@@ -489,7 +489,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         );
     }, 90_000);
 
-    it('session replay: attachToNativeCrashes false leaves the upload to Crashpad', async () => {
+    it('replay: attachToNativeCrashes false leaves the upload to Crashpad', async () => {
         launch('renderer-crash', { extraEnv: { BUGSPLAT_E2E_NATIVE_DIRECT: '1' } });
         const crash = await crashpad.waitFor();
         expect(fromCrashpad(crash)).toBe(true);
@@ -506,19 +506,19 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         }
     };
 
-    it('session replay: a renderer hang report carries the recording', async () => {
+    it('replay: a renderer hang report carries the recording', async () => {
         launch('renderer-hang');
         expectRecordingAttached(await js.waitFor(isCrash, 110_000));
     }, 120_000);
 
-    it('session replay: the watchdog attaches the recording while main is stuck', async () => {
+    it('replay: the watchdog attaches the recording while main is stuck', async () => {
         launch('main-hang');
         const report = await js.waitFor(isMainHang, 30_000);
         expect(attrs(report)['bugsplat.postedFrom']).toBe('watchdog');
         expectRecordingAttached(report);
     }, 60_000);
 
-    it("session replay: a hang posted at the next launch carries the hung run's recording", async () => {
+    it("replay: a hang posted at the next launch carries the hung run's recording", async () => {
         const env = { BUGSPLAT_E2E_BEFORE_POST: '1', BUGSPLAT_E2E_HANG_MS: '120000' };
         const hung = launch('main-hang', { extraEnv: env });
         const pending = pendingHang(hung);
@@ -633,9 +633,9 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expect(Math.abs(last - Math.max(...times))).toBeLessThan(5_000);
     }, 90_000);
 
-    it('breadcrumbs: with session replay off, dumps carry them when asked to', async () => {
+    it('breadcrumbs: with replay off, dumps carry them when asked to', async () => {
         launch('renderer-crash', {
-            extraEnv: { BUGSPLAT_SESSION_REPLAY: '0', BUGSPLAT_E2E_BREADCRUMBS_NATIVE: '1' },
+            extraEnv: { BUGSPLAT_REPLAY: '0', BUGSPLAT_E2E_BREADCRUMBS_NATIVE: '1' },
         });
         const crash = await crashpad.waitFor();
         expect(fromCrashpad(crash)).toBe(false);

@@ -55,15 +55,15 @@ const bugsplat = init({
     experimentalMainProcessHangs: true,
     // Attach the last 15 to 30 seconds of the focused window, recorded with rrweb. Inputs are
     // masked by default; the identity form is masked further with maskTextClass.
-    sessionReplay:
-        process.env.BUGSPLAT_SESSION_REPLAY === '0'
+    replay:
+        process.env.BUGSPLAT_REPLAY === '0'
             ? false
             : {
                   maskTextClass: 'bugsplat-mask',
                   attachToNativeCrashes: process.env.BUGSPLAT_E2E_NATIVE_DIRECT !== '1',
               },
     // Breadcrumbs are on by default and go with every report the SDK sends. Native crashes carry
-    // them whenever the SDK sends the dumps itself, as it does with session replay on.
+    // them whenever the SDK sends the dumps itself, as it does with replay on.
     breadcrumbs: {
         attachToNativeCrashes: process.env.BUGSPLAT_E2E_BREADCRUMBS_NATIVE === '1' || undefined,
     },

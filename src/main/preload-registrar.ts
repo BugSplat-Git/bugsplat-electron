@@ -71,7 +71,7 @@ export function registerPreloadEverywhere(
     const id = script?.id ?? PRELOAD_ID;
     if (script && !deps.exists(filePath)) {
         logger.warn(
-            `session replay preload not found at ${filePath}; nothing will be recorded. If your bundler inlines @bugsplat/electron, import "@bugsplat/electron/replay" from your own preload.`,
+            `replay preload not found at ${filePath}; nothing will be recorded. If your bundler inlines @bugsplat/electron, import "@bugsplat/electron/replay" from your own preload.`,
         );
         return () => undefined;
     }

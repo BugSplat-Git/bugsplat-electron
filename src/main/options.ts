@@ -127,7 +127,7 @@ export type BeforePostHook = (
 
 export type TrustSender = (event: IpcMainInvokeEvent | IpcMainEvent) => boolean;
 
-export interface SessionReplayOptions {
+export interface ReplayOptions {
     /** How often rrweb starts a new segment with a full snapshot. Two segments are kept. Default 15000. */
     checkoutEveryMs?: number;
     /** Size cap per segment file; events past it are dropped until the next checkout. Default 5 MB. */
@@ -154,7 +154,7 @@ export interface SessionReplayOptions {
     attachToNativeCrashes?: boolean;
 }
 
-export interface ResolvedSessionReplayOptions {
+export interface ResolvedReplayOptions {
     checkoutEveryMs: number;
     maxSegmentBytes: number;
     maskAllInputs: boolean;
@@ -191,7 +191,7 @@ export interface AutomaticBreadcrumbs {
 /** An entry as `beforeAdd` sees it. */
 export interface Breadcrumb {
     kind: 'breadcrumb' | 'log';
-    /** Unix milliseconds, on the same clock as the session replay recording. */
+    /** Unix milliseconds, on the same clock as the replay recording. */
     timeMs: number;
     level: BreadcrumbLevel;
     category: string;
@@ -211,8 +211,8 @@ export interface BreadcrumbsOptions {
     beforeAdd?: BeforeAddBreadcrumb;
     /**
      * Send breadcrumbs with native crash dumps. By default they go with the dumps whenever the
-     * SDK sends them, which session replay turns on. `true` has the SDK send dumps even with
-     * session replay off, so a main-process crash arrives at the next launch. `false` never
+     * SDK sends them, which replay turns on. `true` has the SDK send dumps even with
+     * replay off, so a main-process crash arrives at the next launch. `false` never
      * attaches them to dumps.
      */
     attachToNativeCrashes?: boolean;
@@ -266,7 +266,7 @@ export interface BugSplatElectronOptions {
      * Opt-in, default `false`. Record the focused window's DOM with rrweb, keep the last 15 to 30
      * seconds on disk and attach it to crash, error and hang reports the SDK sends.
      */
-    sessionReplay?: boolean | SessionReplayOptions;
+    replay?: boolean | ReplayOptions;
     /**
      * On by default. Keep the last 128 breadcrumbs and 256 log lines and attach them to the
      * reports the SDK sends. `false` turns them off.
@@ -321,7 +321,7 @@ export interface ResolvedOptions {
     unresponsive: boolean;
     experimentalNativeRendererHangs: boolean;
     experimentalMainProcessHangs: boolean;
-    sessionReplay: false | ResolvedSessionReplayOptions;
+    replay: false | ResolvedReplayOptions;
     breadcrumbs: false | ResolvedBreadcrumbOptions;
     transport: TransportOption;
     beforePost?: BeforePostHook;
@@ -362,9 +362,9 @@ function clampInteger(
 const optionalString = (value: unknown): string | undefined =>
     typeof value === 'string' && value ? value : undefined;
 
-export function resolveSessionReplay(
-    value: boolean | SessionReplayOptions | undefined,
-): false | ResolvedSessionReplayOptions {
+export function resolveReplay(
+    value: boolean | ReplayOptions | undefined,
+): false | ResolvedReplayOptions {
     if (!value) {
         return false;
     }
@@ -422,7 +422,7 @@ export function resolveBreadcrumbs(
 
 /**
  * Whether the SDK uploads native crash dumps itself, with the files they carry: the session
- * replay recording (`sessionReplay.attachToNativeCrashes`, on by default with session replay)
+ * replay recording (`replay.attachToNativeCrashes`, on by default with replay)
  * or breadcrumbs (`breadcrumbs.attachToNativeCrashes: true`).
  */
 export function usesSdkNativeUpload(options: ResolvedOptions): boolean {
@@ -430,7 +430,7 @@ export function usesSdkNativeUpload(options: ResolvedOptions): boolean {
         !!options.database &&
         options.native !== false &&
         options.native.uploadToServer &&
-        ((options.sessionReplay !== false && options.sessionReplay.attachToNativeCrashes) ||
+        ((options.replay !== false && options.replay.attachToNativeCrashes) ||
             (options.breadcrumbs !== false && options.breadcrumbs.attachToNativeCrashes === true))
     );
 }
@@ -444,12 +444,12 @@ export function breadcrumbsOnNativeCrashes(options: ResolvedOptions): boolean {
     );
 }
 
-/** Whether dumps the SDK uploads carry the session replay recording. */
+/** Whether dumps the SDK uploads carry the replay recording. */
 export function replayOnNativeCrashes(options: ResolvedOptions): boolean {
     return (
         usesSdkNativeUpload(options) &&
-        options.sessionReplay !== false &&
-        options.sessionReplay.attachToNativeCrashes
+        options.replay !== false &&
+        options.replay.attachToNativeCrashes
     );
 }
 
@@ -519,7 +519,7 @@ export function resolveOptions(
         unresponsive: options.unresponsive !== false,
         experimentalNativeRendererHangs: options.experimentalNativeRendererHangs === true,
         experimentalMainProcessHangs: options.experimentalMainProcessHangs === true,
-        sessionReplay: resolveSessionReplay(options.sessionReplay),
+        replay: resolveReplay(options.replay),
         breadcrumbs: resolveBreadcrumbs(options.breadcrumbs),
         transport: options.transport ?? 'node',
         beforePost: options.beforePost,

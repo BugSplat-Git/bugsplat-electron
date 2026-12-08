@@ -223,7 +223,7 @@ function sameContent(
     );
 }
 
-/** Move the previous run's breadcrumbs aside, as session replay does with its recording. */
+/** Move the previous run's breadcrumbs aside, as replay does with its recording. */
 function prepareDirectory({ directory, previousDirectory }: BreadcrumbDirectories, logger: Logger) {
     try {
         rmSync(previousDirectory, { recursive: true, force: true });
@@ -252,7 +252,7 @@ export function resetBreadcrumbsForTests(): void {
 }
 
 /**
- * Leave a breadcrumb: a short message, shown with the next report beside the session replay
+ * Leave a breadcrumb: a short message, shown with the next report beside the replay
  * recording, if there is one. Safe to call before `init()`.
  */
 export function addBreadcrumb(message: string, options?: BreadcrumbOptions): void {

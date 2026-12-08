@@ -189,8 +189,8 @@ const replayToggle = document.getElementById('replay-toggle') as HTMLButtonEleme
 let replayPaused = false;
 replayToggle.addEventListener('click', () => {
     replayPaused = !replayPaused;
-    void (replayPaused ? client.pauseSessionReplay() : client.resumeSessionReplay());
-    replayToggle.textContent = replayPaused ? 'Resume session replay' : 'Pause session replay';
-    client.addBreadcrumb(replayPaused ? 'Session replay paused' : 'Session replay resumed');
-    log(replayPaused ? 'session replay paused' : 'session replay resumed');
+    void (replayPaused ? client.pauseReplay() : client.resumeReplay());
+    replayToggle.textContent = replayPaused ? 'Resume replay' : 'Pause replay';
+    client.addBreadcrumb(replayPaused ? 'Replay paused' : 'Replay resumed');
+    log(replayPaused ? 'replay paused' : 'replay resumed');
 });

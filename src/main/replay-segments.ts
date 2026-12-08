@@ -1,5 +1,5 @@
 /**
- * Session replay segments on disk. No Electron imports: the main-process hang watchdog worker
+ * Replay segments on disk. No Electron imports: the main-process hang watchdog worker
  * bundles this file to attach the recording while main is stuck.
  */
 import type { BugSplatAttachment } from 'bugsplat';
@@ -179,7 +179,7 @@ export class SegmentWriter {
     private capSegment(slot: Slot): void {
         this.capped.add(slot);
         this.options.logger.warn(
-            `session replay: ${SEGMENT_FILES[slot]} reached ${this.options.maxSegmentBytes} bytes; recording resumes at the next checkout`,
+            `replay: ${SEGMENT_FILES[slot]} reached ${this.options.maxSegmentBytes} bytes; recording resumes at the next checkout`,
         );
         const manifest = JSON.stringify(this.manifest());
         this.enqueue(() => this.writeManifest(manifest));
@@ -194,7 +194,7 @@ export class SegmentWriter {
         this.chain = this.chain
             .then(task)
             .catch((error: unknown) =>
-                this.options.logger.warn('session replay: cannot write the recording', error),
+                this.options.logger.warn('replay: cannot write the recording', error),
             );
     }
 

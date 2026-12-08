@@ -19,7 +19,7 @@ import { buildSubmitUrl } from './native';
 import { breadcrumbsOnNativeCrashes, replayOnNativeCrashes, usesSdkNativeUpload } from './options';
 import { breadcrumbRecorder } from './breadcrumbs';
 import { installBreadcrumbSources } from './signals/breadcrumb-sources';
-import { installSessionReplay, replayPreloadPath } from './session-replay';
+import { installReplay, replayPreloadPath } from './replay';
 import { createFetch } from './transport';
 
 /** Setup steps run by `init()` after the native reporter and main-process handlers. */
@@ -101,23 +101,19 @@ export function defaultSteps(): InitStep[] {
         },
 
         {
-            name: 'session replay',
+            name: 'replay',
             run: ({ client, options, logger }) => {
-                if (!options.sessionReplay || !client.enabled) {
+                if (!options.replay || !client.enabled) {
                     return;
                 }
                 const trustSender = options.trustSender ?? trustTopLevelFrames;
-                client.sessionReplay = installSessionReplay(
-                    options.sessionReplay,
-                    logger,
-                    (event) => {
-                        try {
-                            return trustSender(event) === true;
-                        } catch {
-                            return false;
-                        }
-                    },
-                );
+                client.replay = installReplay(options.replay, logger, (event) => {
+                    try {
+                        return trustSender(event) === true;
+                    } catch {
+                        return false;
+                    }
+                });
                 if (options.preload !== false && options.preload.register) {
                     registerPreloadEverywhere(options.preload, logger, undefined, {
                         filePath: replayPreloadPath,
@@ -133,7 +129,7 @@ export function defaultSteps(): InitStep[] {
                 if (!client.nativeStarted || !usesSdkNativeUpload(options) || !options.native) {
                     return;
                 }
-                const replay = replayOnNativeCrashes(options) ? client.sessionReplay : null;
+                const replay = replayOnNativeCrashes(options) ? client.replay : null;
                 const breadcrumbs = breadcrumbsOnNativeCrashes(options) ? client.breadcrumbs : null;
                 const uploader = new NativeUploader({
                     databasePath: app.getPath('crashDumps'),

@@ -422,13 +422,13 @@ describe('usesSdkNativeUpload', () => {
         expect(breadcrumbsOnNativeCrashes(crumbsOnly)).toBe(true);
         expect(replayOnNativeCrashes(crumbsOnly)).toBe(false);
 
-        const replay = resolve({ database: 'fred', sessionReplay: true });
+        const replay = resolve({ database: 'fred', replay: true });
         expect(breadcrumbsOnNativeCrashes(replay)).toBe(true);
         expect(replayOnNativeCrashes(replay)).toBe(true);
 
         const replayWithoutCrumbs = resolve({
             database: 'fred',
-            sessionReplay: true,
+            replay: true,
             breadcrumbs: { attachToNativeCrashes: false },
         });
         expect(usesSdkNativeUpload(replayWithoutCrumbs)).toBe(true);
@@ -436,7 +436,7 @@ describe('usesSdkNativeUpload', () => {
 
         const crumbsWithoutReplay = resolve({
             database: 'fred',
-            sessionReplay: { attachToNativeCrashes: false },
+            replay: { attachToNativeCrashes: false },
             breadcrumbs: { attachToNativeCrashes: true },
         });
         expect(usesSdkNativeUpload(crumbsWithoutReplay)).toBe(true);
@@ -455,17 +455,15 @@ describe('usesSdkNativeUpload', () => {
     const uses = (options: Parameters<typeof resolveOptions>[0]) =>
         usesSdkNativeUpload(resolveOptions(options, { appName: 'a', appVersion: '1' }));
 
-    it('is on only with session replay, native reporting and uploads all on', () => {
-        expect(uses({ database: 'fred', sessionReplay: true })).toBe(true);
+    it('is on only with replay, native reporting and uploads all on', () => {
+        expect(uses({ database: 'fred', replay: true })).toBe(true);
         expect(uses({ database: 'fred' })).toBe(false);
-        expect(uses({ database: 'fred', sessionReplay: false })).toBe(false);
-        expect(uses({ database: 'fred', sessionReplay: { attachToNativeCrashes: false } })).toBe(
+        expect(uses({ database: 'fred', replay: false })).toBe(false);
+        expect(uses({ database: 'fred', replay: { attachToNativeCrashes: false } })).toBe(false);
+        expect(uses({ database: 'fred', replay: true, native: false })).toBe(false);
+        expect(uses({ database: 'fred', replay: true, native: { uploadToServer: false } })).toBe(
             false,
         );
-        expect(uses({ database: 'fred', sessionReplay: true, native: false })).toBe(false);
-        expect(
-            uses({ database: 'fred', sessionReplay: true, native: { uploadToServer: false } }),
-        ).toBe(false);
-        expect(uses({ database: '', sessionReplay: true })).toBe(false);
+        expect(uses({ database: '', replay: true })).toBe(false);
     });
 });
