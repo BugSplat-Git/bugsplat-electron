@@ -94,6 +94,20 @@ describe('wrapNet', () => {
         expect(net.request).toBe(request);
     });
 
+    it('records a fetch once when net.fetch builds on net.request', async () => {
+        const { net } = fakeNet();
+        const record = vi.fn();
+        net.fetch = vi.fn(async (input: unknown) => {
+            const inner = net.request(input) as EventEmitter;
+            inner.on('error', () => undefined);
+            inner.emit('error', new Error('net::ERR_FILE_NOT_FOUND'));
+            throw new Error('net::ERR_FILE_NOT_FOUND');
+        });
+        wrapNet(net, record);
+        await expect(net.fetch('file:///missing.json')).rejects.toThrow();
+        expect(record.mock.calls.map(([crumb]) => crumb.data.api)).toEqual(['net.fetch']);
+    });
+
     it('never throws into the call when recording fails', async () => {
         const { net } = fakeNet();
         wrapNet(net, () => {

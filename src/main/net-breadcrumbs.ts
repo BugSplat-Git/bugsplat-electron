@@ -13,6 +13,8 @@ interface NetLike {
 }
 
 let sdkDepth = 0;
+// Electron's net.fetch() builds on net.request(): record such a request once, as the fetch.
+let fetchDepth = 0;
 
 /** Run `send` without recording it: the SDK's own report uploads. */
 export function sdkRequest<T>(send: () => T): T {
@@ -101,7 +103,13 @@ export function wrapNet(net: NetLike, record: (crumb: RequestBreadcrumb) => void
         'fetch',
         (original) =>
             function (this: unknown, ...args: unknown[]): unknown {
-                const result = original.apply(this, args);
+                fetchDepth++;
+                let result: unknown;
+                try {
+                    result = original.apply(this, args);
+                } finally {
+                    fetchDepth--;
+                }
                 if (sdkDepth > 0 || !(result instanceof Promise)) {
                     return result;
                 }
@@ -132,7 +140,12 @@ export function wrapNet(net: NetLike, record: (crumb: RequestBreadcrumb) => void
         (original) =>
             function (this: unknown, ...args: unknown[]): unknown {
                 const request = original.apply(this, args) as { emit?: unknown } | null;
-                if (sdkDepth > 0 || !request || typeof request.emit !== 'function') {
+                if (
+                    sdkDepth > 0 ||
+                    fetchDepth > 0 ||
+                    !request ||
+                    typeof request.emit !== 'function'
+                ) {
                     return request;
                 }
                 try {
