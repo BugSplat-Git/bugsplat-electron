@@ -1,6 +1,6 @@
 /**
- * @bugsplat/electron session replay preload. Registered into every session by `init()` when
- * `sessionReplay` is on (or imported from your own preload). Records the page's DOM with rrweb
+ * @bugsplat/electron replay preload. Registered into every session by `init()` when
+ * `replay` is on (or imported from your own preload). Records the page's DOM with rrweb
  * from the preload's isolated world and streams the events to the main process, which writes
  * them to disk, so the recording survives a renderer crash.
  */

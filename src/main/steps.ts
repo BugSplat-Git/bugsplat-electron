@@ -12,7 +12,7 @@ import {
     postPendingHang,
 } from './signals/main-unresponsive';
 import { installUnresponsive } from './signals/unresponsive';
-import { installSessionReplay, replayPreloadPath } from './session-replay';
+import { installReplay, replayPreloadPath } from './replay';
 
 /** Setup steps run by `init()` after the native reporter and main-process handlers. */
 export function defaultSteps(): InitStep[] {
@@ -66,23 +66,19 @@ export function defaultSteps(): InitStep[] {
         },
 
         {
-            name: 'session replay',
+            name: 'replay',
             run: ({ client, options, logger }) => {
-                if (!options.sessionReplay || !client.enabled) {
+                if (!options.replay || !client.enabled) {
                     return;
                 }
                 const trustSender = options.trustSender ?? trustTopLevelFrames;
-                client.sessionReplay = installSessionReplay(
-                    options.sessionReplay,
-                    logger,
-                    (event) => {
-                        try {
-                            return trustSender(event) === true;
-                        } catch {
-                            return false;
-                        }
-                    },
-                );
+                client.replay = installReplay(options.replay, logger, (event) => {
+                    try {
+                        return trustSender(event) === true;
+                    } catch {
+                        return false;
+                    }
+                });
                 if (options.preload !== false && options.preload.register) {
                     registerPreloadEverywhere(options.preload, logger, undefined, {
                         filePath: replayPreloadPath,

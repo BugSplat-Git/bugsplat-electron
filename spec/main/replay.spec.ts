@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { installIpc } from '../../src/main/ipc';
-import { resolveOptions, resolveSessionReplay } from '../../src/main/options';
+import { resolveOptions, resolveReplay } from '../../src/main/options';
 import {
     REPLAY_MANIFEST,
     SEGMENT_FILES,
@@ -12,7 +12,7 @@ import {
     parseManifest,
     readReplayDirectory,
 } from '../../src/main/replay-segments';
-import { SessionReplay } from '../../src/main/session-replay';
+import { ReplayController } from '../../src/main/replay';
 import { buildMainHangReport, serializePendingHang } from '../../src/main/signals/main-watchdog';
 import { postPendingHang } from '../../src/main/signals/main-unresponsive';
 import { CHANNELS } from '../../src/shared/protocol';
@@ -155,12 +155,12 @@ describe('replay files on disk', () => {
     });
 });
 
-describe('resolveSessionReplay', () => {
+describe('resolveReplay', () => {
     it('is off by default and masks inputs when on', () => {
-        expect(
-            resolveOptions({ database: 'fred' }, { appName: 'a', appVersion: '1' }).sessionReplay,
-        ).toBe(false);
-        expect(resolveSessionReplay(true)).toEqual({
+        expect(resolveOptions({ database: 'fred' }, { appName: 'a', appVersion: '1' }).replay).toBe(
+            false,
+        );
+        expect(resolveReplay(true)).toEqual({
             checkoutEveryMs: 15000,
             maxSegmentBytes: 5 * 1024 * 1024,
             maskAllInputs: true,
@@ -176,7 +176,7 @@ describe('resolveSessionReplay', () => {
 
     it('passes masking options through and clamps the numbers', () => {
         expect(
-            resolveSessionReplay({
+            resolveReplay({
                 checkoutEveryMs: 10,
                 maskAllInputs: false,
                 blockSelector: '.card-number',
@@ -214,7 +214,7 @@ function controller(trust = (_event: unknown) => true) {
     const listeners = new Map<string, Handler>();
     const app = new EventEmitter();
     let focused: ReturnType<typeof fakeContents> | null = null;
-    const replay = new SessionReplay(resolveSessionReplay({ maskTextClass: 'secret' }) as never, {
+    const replay = new ReplayController(resolveReplay({ maskTextClass: 'secret' }) as never, {
         directory: join(root, 'replay'),
         previousDirectory: join(root, 'replay-previous'),
         logger: logger(),
@@ -242,7 +242,7 @@ function controller(trust = (_event: unknown) => true) {
     return { replay, ready, events, focus, controls, dispose, app };
 }
 
-describe('SessionReplay', () => {
+describe('ReplayController', () => {
     it('records the first window with the masking config, and only its events', async () => {
         const { replay, ready, events } = controller();
         const a = fakeContents(1);
@@ -338,7 +338,7 @@ describe('SessionReplay', () => {
         first.ready(a);
         first.events(a, [meta(), full()]);
         await first.replay.writer.flush();
-        const second = new SessionReplay(first.replay.options, {
+        const second = new ReplayController(first.replay.options, {
             directory: first.replay.directory,
             previousDirectory: first.replay.previousDirectory,
             logger: logger(),
@@ -360,7 +360,7 @@ describe('reports', () => {
         const a = fakeContents(1);
         ctl.ready(a);
         ctl.events(a, [meta(), full()]);
-        test.client.sessionReplay = ctl.replay;
+        test.client.replay = ctl.replay;
         return { ...test, ctl };
     };
     const replayFields = (body: FormData) =>
@@ -386,17 +386,17 @@ describe('reports', () => {
                 },
             }),
         });
-        test.client.sessionReplay = (await recorded()).ctl.replay;
+        test.client.replay = (await recorded()).ctl.replay;
         await test.client.post(new Error('boom'));
         expect(replayFields(test.lastBody())).toEqual([]);
     });
 
     it('pauses and resumes from the client and from trusted renderers only', async () => {
         const { client } = await recorded();
-        client.pauseSessionReplay();
-        expect(client.isSessionReplayPaused()).toBe(true);
-        client.resumeSessionReplay();
-        expect(client.isSessionReplayPaused()).toBe(false);
+        client.pauseReplay();
+        expect(client.isReplayPaused()).toBe(true);
+        client.resumeReplay();
+        expect(client.isReplayPaused()).toBe(false);
 
         const handlers = new Map<string, Handler>();
         installIpc(client, client.logger, {
@@ -413,19 +413,19 @@ describe('reports', () => {
         const sender = { id: 3, getType: () => 'window', once: vi.fn() };
         const toggle = handlers.get(CHANNELS.replay)!;
         await toggle({ sender, senderFrame: { parent: {} } }, { paused: true });
-        expect(client.isSessionReplayPaused()).toBe(false);
+        expect(client.isReplayPaused()).toBe(false);
         await toggle({ sender, senderFrame: { parent: null } }, { paused: true });
-        expect(client.isSessionReplayPaused()).toBe(true);
+        expect(client.isReplayPaused()).toBe(true);
         await toggle({ sender, senderFrame: { parent: null } }, { paused: 'yes' });
-        expect(client.isSessionReplayPaused()).toBe(true);
+        expect(client.isReplayPaused()).toBe(true);
         await toggle({ sender, senderFrame: { parent: null } }, { paused: false });
-        expect(client.isSessionReplayPaused()).toBe(false);
+        expect(client.isReplayPaused()).toBe(false);
     });
 
-    it('does nothing without session replay', async () => {
+    it('does nothing without replay', async () => {
         const { client, lastBody } = createTestClient();
-        client.pauseSessionReplay();
-        expect(client.isSessionReplayPaused()).toBe(false);
+        client.pauseReplay();
+        expect(client.isReplayPaused()).toBe(false);
         await client.post(new Error('boom'));
         expect(replayFields(lastBody())).toEqual([]);
     });
@@ -463,7 +463,7 @@ describe("a hang report posted at the next launch carries the hung run's recordi
         const at = (Date.now() + pendingOffsetMs) / 1000;
         utimesSync(pendingPath, at, at);
 
-        const next = new SessionReplay(hung.replay.options, {
+        const next = new ReplayController(hung.replay.options, {
             directory: hung.replay.directory,
             previousDirectory: hung.replay.previousDirectory,
             logger: logger(),
@@ -473,7 +473,7 @@ describe("a hang report posted at the next launch carries the hung run's recordi
             trust: () => true,
         });
         next.prepareDirectory();
-        test.client.sessionReplay = next;
+        test.client.replay = next;
         expect(await postPendingHang(test.client, pendingPath, 'next-launch', test.logger)).toBe(1);
         return [...test.lastBody().keys()].filter((key) => key.startsWith('bugsplat-replay'));
     }

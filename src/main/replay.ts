@@ -16,7 +16,7 @@ import {
     type ReplayReadyResponse,
     type ReplayRecordConfig,
 } from '../shared/protocol';
-import type { ResolvedSessionReplayOptions } from './options';
+import type { ResolvedReplayOptions } from './options';
 import { SegmentWriter } from './replay-segments';
 
 export const RRWEB_VERSION: string = __RRWEB_VERSION__;
@@ -24,7 +24,7 @@ export const RRWEB_VERSION: string = __RRWEB_VERSION__;
 /** Absolute path of the replay preload (`dist/replay.js`), next to the main bundle. */
 export const replayPreloadPath: string = join(__dirname, 'replay.js');
 
-export interface SessionReplayDeps {
+export interface ReplayDeps {
     directory: string;
     previousDirectory: string;
     logger: Logger;
@@ -54,7 +54,7 @@ function alive(contents: WebContents | null | undefined): contents is WebContent
  * a renderer crash. Switching windows, pausing and resuming restart recording, and each restart
  * begins a new segment with a full snapshot, so segments never mix windows.
  */
-export class SessionReplay {
+export class ReplayController {
     readonly writer: SegmentWriter;
     private active: WebContents | null = null;
     private readonly ready = new WeakSet<WebContents>();
@@ -63,8 +63,8 @@ export class SessionReplay {
     private readonly config: ReplayRecordConfig;
 
     constructor(
-        readonly options: ResolvedSessionReplayOptions,
-        private readonly deps: SessionReplayDeps,
+        readonly options: ResolvedReplayOptions,
+        private readonly deps: ReplayDeps,
     ) {
         this.writer = new SegmentWriter({
             directory: deps.directory,
@@ -109,7 +109,7 @@ export class SessionReplay {
             }
             mkdirSync(directory, { recursive: true });
         } catch (error) {
-            logger.warn(`session replay: cannot prepare ${directory}`, error);
+            logger.warn(`replay: cannot prepare ${directory}`, error);
         }
     }
 
@@ -167,7 +167,7 @@ export class SessionReplay {
             }
             return { config: this.config, record: !this.paused && this.active === contents };
         } catch (error) {
-            this.deps.logger.error('session replay: ready handler failed', error);
+            this.deps.logger.error('replay: ready handler failed', error);
             return null;
         }
     };
@@ -217,17 +217,17 @@ export class SessionReplay {
             const message: ReplayControlMessage = { record };
             contents.send(CHANNELS.replayControl, message);
         } catch (error) {
-            this.deps.logger.warn('session replay: cannot reach a renderer', error);
+            this.deps.logger.warn('replay: cannot reach a renderer', error);
         }
     }
 }
 
-export function installSessionReplay(
-    options: ResolvedSessionReplayOptions,
+export function installReplay(
+    options: ResolvedReplayOptions,
     logger: Logger,
-    trust: SessionReplayDeps['trust'],
-): SessionReplay {
-    const replay = new SessionReplay(options, {
+    trust: ReplayDeps['trust'],
+): ReplayController {
+    const replay = new ReplayController(options, {
         ...defaultReplayDirectories(),
         logger,
         ipcMain,

@@ -25,7 +25,7 @@
         "exception",
         "oom",
         "unresponsive",
-        "session-replay"
+        "replay"
     ],
     "main": "./dist/main.js",
     "module": "./dist/main.mjs",

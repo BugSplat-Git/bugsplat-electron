@@ -449,12 +449,12 @@ export function installIpc(
             }
             const paused = isRecord(raw) ? raw.paused : undefined;
             if (paused === true) {
-                client.pauseSessionReplay();
+                client.pauseReplay();
             } else if (paused === false) {
-                client.resumeSessionReplay();
+                client.resumeReplay();
             }
         } catch (error) {
-            logger.error('session replay handler failed', error);
+            logger.error('replay handler failed', error);
         }
     };
 

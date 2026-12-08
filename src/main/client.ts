@@ -12,7 +12,7 @@ import type { Capabilities } from './capabilities';
 import type { IdentityStore } from './identity-store';
 import type { FetchLike, PendingReport, ResolvedOptions } from './options';
 import { mergeReportOptions, runBeforePost } from './report';
-import type { SessionReplay } from './session-replay';
+import type { ReplayController } from './replay';
 import { injectFetch, readFileAttachments } from './transport';
 
 export interface MainPostOptions extends BugSplatOptions {
@@ -39,7 +39,7 @@ export interface ReportInput {
     /** Use this identity instead of the current one (a report saved by an earlier run). */
     identity?: IdentitySnapshot;
     /**
-     * Session replay attachments to send instead of the current recording (a report saved by an
+     * Replay attachments to send instead of the current recording (a report saved by an
      * earlier run carries that run's). Crash reports get the current recording by default.
      */
     replay?: BugSplatAttachment[];
@@ -66,8 +66,8 @@ export class BugSplatElectron extends BugSplat {
     readonly capabilities: Capabilities;
     /** Whether `crashReporter.start()` succeeded. */
     nativeStarted = false;
-    /** @internal Set by `init()` when `sessionReplay` is on. */
-    sessionReplay: SessionReplay | null = null;
+    /** @internal Set by `init()` when `replay` is on. */
+    replay: ReplayController | null = null;
     private additionalFilePaths: string[];
     private readonly deps: ClientDeps;
 
@@ -141,17 +141,17 @@ export class BugSplatElectron extends BugSplat {
         this.additionalFilePaths = [...paths];
     }
 
-    /** Stop recording session replay, e.g. on screens with account or payment details. */
-    pauseSessionReplay(): void {
-        this.sessionReplay?.pause();
+    /** Stop recording the replay, e.g. on screens with account or payment details. */
+    pauseReplay(): void {
+        this.replay?.pause();
     }
 
-    resumeSessionReplay(): void {
-        this.sessionReplay?.resume();
+    resumeReplay(): void {
+        this.replay?.resume();
     }
 
-    isSessionReplayPaused(): boolean {
-        return this.sessionReplay?.isPaused ?? false;
+    isReplayPaused(): boolean {
+        return this.replay?.isPaused ?? false;
     }
 
     override setDefaultAppKey(appKey: string): void {
@@ -209,9 +209,7 @@ export class BugSplatElectron extends BugSplat {
                 : [];
             const replay =
                 input.replay ??
-                (input.kind === 'crash' && this.sessionReplay
-                    ? await this.sessionReplay.attachments()
-                    : []);
+                (input.kind === 'crash' && this.replay ? await this.replay.attachments() : []);
             const contextAttributes: Record<string, string> = {
                 'bugsplat.origin': input.origin,
                 'bugsplat.processType': 'browser',

@@ -403,7 +403,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expect(recordedTypes(segment).slice(0, 2)).toEqual([4, 2]);
     };
 
-    it('session replay: a renderer error carries the rrweb recording of the window', async () => {
+    it('replay: a renderer error carries the rrweb recording of the window', async () => {
         launch('renderer-throw');
         const report = await js.waitFor(isCrash);
         const manifest = JSON.parse(report.files[REPLAY_MANIFEST]?.text ?? '{}');
@@ -419,13 +419,13 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expect(report.files['bugsplat-replay-0.rrweb.ndjson']?.size).toBeGreaterThan(1000);
     });
 
-    it('session replay: the recording is on disk after a renderer crash', async () => {
+    it('replay: the recording is on disk after a renderer crash', async () => {
         const running = launch('renderer-crash');
         await crashpad.waitFor();
         expectRecordingOnDisk(running);
     });
 
-    it('session replay: the recording is on disk after a native crash in main', async () => {
+    it('replay: the recording is on disk after a native crash in main', async () => {
         const running = launch('main-crash');
         // Older Electron on Linux may neither exit nor upload promptly after the crash.
         await Promise.race([
@@ -445,19 +445,19 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         }
     };
 
-    it('session replay: a renderer hang report carries the recording', async () => {
+    it('replay: a renderer hang report carries the recording', async () => {
         launch('renderer-hang');
         expectRecordingAttached(await js.waitFor(isCrash, 110_000));
     }, 120_000);
 
-    it('session replay: the watchdog attaches the recording while main is stuck', async () => {
+    it('replay: the watchdog attaches the recording while main is stuck', async () => {
         launch('main-hang');
         const report = await js.waitFor(isMainHang, 30_000);
         expect(attrs(report)['bugsplat.postedFrom']).toBe('watchdog');
         expectRecordingAttached(report);
     }, 60_000);
 
-    it("session replay: a hang posted at the next launch carries the hung run's recording", async () => {
+    it("replay: a hang posted at the next launch carries the hung run's recording", async () => {
         const env = { BUGSPLAT_E2E_BEFORE_POST: '1', BUGSPLAT_E2E_HANG_MS: '120000' };
         const hung = launch('main-hang', { extraEnv: env });
         const pending = pendingHang(hung);
