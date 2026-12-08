@@ -326,13 +326,13 @@ init({
 });
 ```
 
-| Option                  | Default   | Description                                                                                                                   |
-| ----------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`               | `true`    | `false` (or `breadcrumbs: false`) keeps nothing.                                                                              |
-| `automatic`             | all on    | One switch per source above.                                                                                                  |
-| `logLevel`              | `warning` | Lowest console level kept as a log line.                                                                                      |
-| `beforeAdd`             |           | Receives each entry and returns it, changed or not, or `null` to drop it.                                                     |
-| `attachToNativeCrashes` |           | Native crash reports carry breadcrumbs whenever the SDK sends the minidumps itself, which session replay turns on. See below. |
+| Option                  | Default   | Description                                                                                                                                                     |
+| ----------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`               | `true`    | `false` (or `breadcrumbs: false`) keeps nothing.                                                                                                                |
+| `automatic`             | all on    | One switch per source above.                                                                                                                                    |
+| `logLevel`              | `warning` | Lowest console level kept as a log line.                                                                                                                        |
+| `beforeAdd`             |           | Receives each breadcrumb and log line (`kind` tells them apart) and returns it, changed or not, or `null` to drop it. An entry is dropped if the filter throws. |
+| `attachToNativeCrashes` |           | Native crash reports carry breadcrumbs whenever the SDK sends the minidumps itself, which session replay turns on. See below.                                   |
 
 **Native crashes.** Electron's `crashReporter` can't attach files to a minidump, so breadcrumbs go with native crashes only when the SDK sends the minidumps itself, as described in [Native crashes](#native-crashes-with-session-replay). With session replay on, that is the default. With session replay off, set `attachToNativeCrashes: true` to have the SDK send them, with the same trade-off: a main-process crash is then sent at the next launch. `attachToNativeCrashes: false` never attaches breadcrumbs to native crashes.
 

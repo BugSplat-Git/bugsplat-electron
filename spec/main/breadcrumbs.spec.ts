@@ -116,15 +116,19 @@ describe('BreadcrumbRecorder', () => {
         );
     });
 
-    it('does not recurse when beforeAdd adds or logs', () => {
+    it('does not recurse when beforeAdd adds or logs, and drops what a throwing filter saw', () => {
         const { crumbs, configure } = recorder({
-            beforeAdd: () => {
+            beforeAdd: (b) => {
                 crumbs.add('log', 'from beforeAdd');
-                throw new Error('oops');
+                if (b.message === 'private') {
+                    throw new Error('oops');
+                }
+                return b;
             },
         });
         configure();
         crumbs.add('breadcrumb', 'kept');
+        crumbs.add('log', 'private', { level: 'error' });
         expect(read(crumbs.attachments()).entries.map((e) => e.message)).toEqual(['kept']);
     });
 

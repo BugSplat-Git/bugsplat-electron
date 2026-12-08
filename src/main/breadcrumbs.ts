@@ -163,8 +163,8 @@ export class BreadcrumbRecorder {
         try {
             result = hook(candidate);
         } catch (error) {
-            this.logger?.warn('breadcrumbs: beforeAdd threw; the entry was kept', error);
-            return entry;
+            this.logger?.warn('breadcrumbs: beforeAdd threw; the entry was dropped', error);
+            return null;
         }
         if (result === null || (result as unknown) === false) {
             return null;

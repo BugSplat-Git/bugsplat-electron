@@ -207,7 +207,7 @@ export interface BreadcrumbsOptions {
     automatic?: AutomaticBreadcrumbs;
     /** Lowest console level kept as a log line. Default `warning`. */
     logLevel?: BreadcrumbLevel;
-    /** Change an entry, or return `null` to drop it. */
+    /** Change a breadcrumb or log line, or return `null` to drop it. An entry is dropped if this throws. */
     beforeAdd?: BeforeAddBreadcrumb;
     /**
      * Send breadcrumbs with native crash dumps. By default they go with the dumps whenever the
