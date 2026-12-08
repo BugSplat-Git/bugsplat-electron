@@ -155,13 +155,15 @@ export async function runScenario(name: ScenarioName, ctx: ScenarioContext): Pro
 function armHangMonitor(window: BrowserWindow): void {
     // Chromium only runs the hung-renderer monitor for visible widgets: make sure the window
     // is on screen (an app launched from a test runner can end up behind other windows).
-    try {
-        window.setAlwaysOnTop(true);
-        window.show();
-        window.moveTop();
-        window.focus();
-    } catch {
-        // best effort
+    if (process.env.BUGSPLAT_HIDDEN !== '1') {
+        try {
+            window.setAlwaysOnTop(true);
+            window.show();
+            window.moveTop();
+            window.focus();
+        } catch {
+            // best effort
+        }
     }
     window.webContents.once('unresponsive', () => console.log('[example] renderer unresponsive'));
     const timer = setInterval(() => {

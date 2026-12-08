@@ -16,6 +16,12 @@ const args = process.argv.slice(1);
 const scenarioArg = args.find((arg) => arg.startsWith('--scenario='))?.split('=')[1] ?? '';
 const loadFile = args.includes('--load-file');
 const e2e = process.env.BUGSPLAT_E2E === '1';
+// Set by the test harness so runs never take focus or switch the desktop to the app's window.
+const hidden = process.env.BUGSPLAT_HIDDEN === '1';
+
+if (hidden && process.platform === 'darwin') {
+    app.setActivationPolicy('accessory');
+}
 
 if (process.env.BUGSPLAT_E2E_USER_DATA) {
     app.setPath('userData', process.env.BUGSPLAT_E2E_USER_DATA);
@@ -126,11 +132,12 @@ function createWindow(): BrowserWindow {
     const window = new BrowserWindow({
         width: 1280,
         height: 640,
-        show: true,
+        show: !hidden,
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
             contextIsolation: true,
             sandbox: true,
+            backgroundThrottling: !hidden,
         },
     });
     window.webContents.setWindowOpenHandler(({ url }) => {
