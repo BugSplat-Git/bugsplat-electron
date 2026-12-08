@@ -145,13 +145,13 @@ export class BugSplatRenderer extends BugSplat {
         });
     }
 
-    /** Pause session replay capture in the main process (no effect without the preload bridge). */
-    pauseSessionReplay(): Promise<void> {
-        return this.bridge?.setSessionReplayPaused?.(true) ?? Promise.resolve();
+    /** Pause replay capture in the main process (no effect without the preload bridge). */
+    pauseReplay(): Promise<void> {
+        return this.bridge?.setReplayPaused?.(true) ?? Promise.resolve();
     }
 
-    resumeSessionReplay(): Promise<void> {
-        return this.bridge?.setSessionReplayPaused?.(false) ?? Promise.resolve();
+    resumeReplay(): Promise<void> {
+        return this.bridge?.setReplayPaused?.(false) ?? Promise.resolve();
     }
 
     override setDefaultAppKey(appKey: string): void {

@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { NATIVE_UPLOAD_LIMITS, NativeUploader } from './native-upload';
 import { buildSubmitUrl } from './native';
 import { usesSdkNativeUpload } from './options';
-import { installSessionReplay, replayPreloadPath } from './session-replay';
+import { installReplay, replayPreloadPath } from './replay';
 import { createFetch } from './transport';
 
 /** Setup steps run by `init()` after the native reporter and main-process handlers. */
@@ -72,23 +72,19 @@ export function defaultSteps(): InitStep[] {
         },
 
         {
-            name: 'session replay',
+            name: 'replay',
             run: ({ client, options, logger }) => {
-                if (!options.sessionReplay || !client.enabled) {
+                if (!options.replay || !client.enabled) {
                     return;
                 }
                 const trustSender = options.trustSender ?? trustTopLevelFrames;
-                client.sessionReplay = installSessionReplay(
-                    options.sessionReplay,
-                    logger,
-                    (event) => {
-                        try {
-                            return trustSender(event) === true;
-                        } catch {
-                            return false;
-                        }
-                    },
-                );
+                client.replay = installReplay(options.replay, logger, (event) => {
+                    try {
+                        return trustSender(event) === true;
+                    } catch {
+                        return false;
+                    }
+                });
                 if (options.preload !== false && options.preload.register) {
                     registerPreloadEverywhere(options.preload, logger, undefined, {
                         filePath: replayPreloadPath,
@@ -98,7 +94,7 @@ export function defaultSteps(): InitStep[] {
                 if (!client.nativeStarted || !usesSdkNativeUpload(options) || !options.native) {
                     return;
                 }
-                const replay = client.sessionReplay;
+                const replay = client.replay;
                 const uploader = new NativeUploader({
                     databasePath: app.getPath('crashDumps'),
                     statePath: join(app.getPath('userData'), 'bugsplat', 'native-uploads.json'),

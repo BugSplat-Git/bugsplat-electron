@@ -158,8 +158,8 @@ export interface BugSplatBridge {
     onIdentity(listener: (snapshot: IdentitySnapshot) => void): () => void;
     post(request: PostRequest): Promise<PostResult>;
     update(patch: IdentityPatch): Promise<void>;
-    /** Pause or resume session replay capture in the main process. Absent in older preloads. */
-    setSessionReplayPaused?(paused: boolean): Promise<void>;
+    /** Pause or resume replay capture in the main process. Absent in older preloads. */
+    setReplayPaused?(paused: boolean): Promise<void>;
     /** Called by the renderer SDK once it owns error capture; the preload stops its fallback capture. */
     claim(): void;
 }

@@ -52,8 +52,8 @@ const bugsplat = init({
     experimentalMainProcessHangs: true,
     // Attach the last 15 to 30 seconds of the focused window, recorded with rrweb. Inputs are
     // masked by default; the identity form is masked further with maskTextClass.
-    sessionReplay:
-        process.env.BUGSPLAT_SESSION_REPLAY === '0'
+    replay:
+        process.env.BUGSPLAT_REPLAY === '0'
             ? false
             : {
                   maskTextClass: 'bugsplat-mask',

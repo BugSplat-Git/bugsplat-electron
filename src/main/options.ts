@@ -122,7 +122,7 @@ export type BeforePostHook = (
 
 export type TrustSender = (event: IpcMainInvokeEvent | IpcMainEvent) => boolean;
 
-export interface SessionReplayOptions {
+export interface ReplayOptions {
     /** How often rrweb starts a new segment with a full snapshot. Two segments are kept. Default 15000. */
     checkoutEveryMs?: number;
     /** Size cap per segment file; events past it are dropped until the next checkout. Default 5 MB. */
@@ -149,7 +149,7 @@ export interface SessionReplayOptions {
     attachToNativeCrashes?: boolean;
 }
 
-export interface ResolvedSessionReplayOptions {
+export interface ResolvedReplayOptions {
     checkoutEveryMs: number;
     maxSegmentBytes: number;
     maskAllInputs: boolean;
@@ -204,7 +204,7 @@ export interface BugSplatElectronOptions {
      * Opt-in, default `false`. Record the focused window's DOM with rrweb, keep the last 15 to 30
      * seconds on disk and attach it to crash, error and hang reports the SDK sends.
      */
-    sessionReplay?: boolean | SessionReplayOptions;
+    replay?: boolean | ReplayOptions;
     transport?: TransportOption;
     /** Single interception point for every report. Return `null` to drop it. */
     beforePost?: BeforePostHook;
@@ -254,7 +254,7 @@ export interface ResolvedOptions {
     unresponsive: boolean;
     experimentalNativeRendererHangs: boolean;
     experimentalMainProcessHangs: boolean;
-    sessionReplay: false | ResolvedSessionReplayOptions;
+    replay: false | ResolvedReplayOptions;
     transport: TransportOption;
     beforePost?: BeforePostHook;
     trustSender?: TrustSender;
@@ -294,9 +294,9 @@ function clampInteger(
 const optionalString = (value: unknown): string | undefined =>
     typeof value === 'string' && value ? value : undefined;
 
-export function resolveSessionReplay(
-    value: boolean | SessionReplayOptions | undefined,
-): false | ResolvedSessionReplayOptions {
+export function resolveReplay(
+    value: boolean | ReplayOptions | undefined,
+): false | ResolvedReplayOptions {
     if (!value) {
         return false;
     }
@@ -321,14 +321,14 @@ export function resolveSessionReplay(
     };
 }
 
-/** Whether the SDK uploads native crash dumps itself, with the session replay recording. */
+/** Whether the SDK uploads native crash dumps itself, with the replay recording. */
 export function usesSdkNativeUpload(options: ResolvedOptions): boolean {
     return (
         !!options.database &&
         options.native !== false &&
         options.native.uploadToServer &&
-        options.sessionReplay !== false &&
-        options.sessionReplay.attachToNativeCrashes
+        options.replay !== false &&
+        options.replay.attachToNativeCrashes
     );
 }
 
@@ -398,7 +398,7 @@ export function resolveOptions(
         unresponsive: options.unresponsive !== false,
         experimentalNativeRendererHangs: options.experimentalNativeRendererHangs === true,
         experimentalMainProcessHangs: options.experimentalMainProcessHangs === true,
-        sessionReplay: resolveSessionReplay(options.sessionReplay),
+        replay: resolveReplay(options.replay),
         transport: options.transport ?? 'node',
         beforePost: options.beforePost,
         trustSender: options.trustSender,

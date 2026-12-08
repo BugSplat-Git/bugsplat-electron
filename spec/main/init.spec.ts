@@ -39,7 +39,7 @@ describe('init', () => {
         expect(getClient()).toBe(client);
     });
 
-    describe('native uploads with session replay', () => {
+    describe('native uploads with replay', () => {
         const startOptions = () =>
             (crashReporter.start as ReturnType<typeof vi.fn>).mock.calls[0][0];
         beforeEach(() => {
@@ -59,7 +59,7 @@ describe('init', () => {
         it('leaves Crashpad uploading when attachToNativeCrashes is false', () => {
             const client = init({
                 database: 'fred',
-                sessionReplay: { attachToNativeCrashes: false },
+                replay: { attachToNativeCrashes: false },
                 main: quiet,
                 logger: null,
             });
@@ -71,7 +71,7 @@ describe('init', () => {
         it('uploads nothing when native.uploadToServer is false', () => {
             const client = init({
                 database: 'fred',
-                sessionReplay: true,
+                replay: true,
                 native: { uploadToServer: false },
                 main: quiet,
                 logger: null,
@@ -83,7 +83,7 @@ describe('init', () => {
         it('keeps dumps in a database of its own and uploads them itself when replay is on', () => {
             const client = init({
                 database: 'fred',
-                sessionReplay: true,
+                replay: true,
                 main: quiet,
                 logger: null,
             });

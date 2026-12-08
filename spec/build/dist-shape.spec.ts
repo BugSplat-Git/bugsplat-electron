@@ -14,7 +14,7 @@ describe.skipIf(!existsSync(dist))('dist shape', () => {
         expect(preload).toContain('bugsplat:hello');
     });
 
-    it('ships a session replay preload with rrweb inlined that only requires electron', () => {
+    it('ships a replay preload with rrweb inlined that only requires electron', () => {
         const replay = read('replay.js');
         const requires = [...replay.matchAll(/require\((['"])([^'"]+)\1\)/g)].map((m) => m[2]);
         expect(new Set(requires)).toEqual(new Set(['electron']));
