@@ -16,6 +16,12 @@ const args = process.argv.slice(1);
 const scenarioArg = args.find((arg) => arg.startsWith('--scenario='))?.split('=')[1] ?? '';
 const loadFile = args.includes('--load-file');
 const e2e = process.env.BUGSPLAT_E2E === '1';
+// Set by the test harness so runs never take focus or switch the desktop to the app's window.
+const hidden = process.env.BUGSPLAT_HIDDEN === '1';
+
+if (hidden && process.platform === 'darwin') {
+    app.setActivationPolicy('accessory');
+}
 
 if (process.env.BUGSPLAT_E2E_USER_DATA) {
     app.setPath('userData', process.env.BUGSPLAT_E2E_USER_DATA);
@@ -50,6 +56,9 @@ const bugsplat = init({
     experimentalNativeRendererHangs: true,
     // Experimental: report main-process hangs with main's JavaScript stack.
     experimentalMainProcessHangs: true,
+    // Attach the last 15 to 30 seconds of the focused window, recorded with rrweb. Inputs are
+    // masked by default; the identity form is masked further with maskTextClass.
+    replay: process.env.BUGSPLAT_REPLAY === '0' ? false : { maskTextClass: 'bugsplat-mask' },
     // e2e: prove main-process hang reports go through beforePost when one is set.
     beforePost:
         process.env.BUGSPLAT_E2E_BEFORE_POST === '1'
@@ -109,11 +118,12 @@ function createWindow(): BrowserWindow {
     const window = new BrowserWindow({
         width: 1280,
         height: 640,
-        show: true,
+        show: !hidden,
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
             contextIsolation: true,
             sandbox: true,
+            backgroundThrottling: !hidden,
         },
     });
     window.webContents.setWindowOpenHandler(({ url }) => {

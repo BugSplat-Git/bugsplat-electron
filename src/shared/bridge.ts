@@ -155,6 +155,13 @@ export function createBridge(deps: BridgeDeps): BugSplatBridge {
                 logger?.warn('identity update failed', error);
             }
         },
+        setReplayPaused: async (paused: boolean): Promise<void> => {
+            try {
+                await deps.ipcRenderer.invoke(CHANNELS.replay, { paused: paused === true });
+            } catch (error) {
+                logger?.warn('replay pause/resume failed', error);
+            }
+        },
         claim: () => {
             try {
                 deps.onClaim?.();

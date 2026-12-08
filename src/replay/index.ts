@@ -1,0 +1,149 @@
+/**
+ * @bugsplat/electron replay preload. Registered into every session by `init()` when
+ * `replay` is on (or imported from your own preload). Records the page's DOM with rrweb
+ * from the preload's isolated world and streams the events to the main process, which writes
+ * them to disk, so the recording survives a renderer crash.
+ */
+import { ipcRenderer } from 'electron';
+import { record } from 'rrweb';
+import {
+    CHANNELS,
+    type ReplayControlMessage,
+    type ReplayReadyResponse,
+    type ReplayRecordConfig,
+} from '../shared/protocol';
+
+const INSTALLED_FLAG = '__bugsplatReplayInstalled';
+const FLUSH_MS = 250;
+const META = 4;
+const FULL_SNAPSHOT = 2;
+const INCREMENTAL_SNAPSHOT = 3;
+const MOUSE_INTERACTION = 2;
+const INPUT = 5;
+// rrweb's MouseUp, Click, ContextMenu, DblClick and TouchEnd: the end of each interaction.
+const INTERACTION_ENDS = new Set([0, 2, 3, 4, 9]);
+
+type RecordedEvent = { type: number; data?: unknown };
+
+// Clicks and typing go out at once: they are often the last thing before a crash.
+function endsInteraction(event: RecordedEvent): boolean {
+    if (event.type !== INCREMENTAL_SNAPSHOT) {
+        return false;
+    }
+    const data = event.data as { source?: number; type?: number } | undefined;
+    return (
+        data?.source === INPUT ||
+        (data?.source === MOUSE_INTERACTION && INTERACTION_ENDS.has(data.type ?? -1))
+    );
+}
+
+export interface ReplayRecorderDeps {
+    send: (lines: string[]) => void;
+    record: typeof record;
+    setTimeout: (fn: () => void, ms: number) => unknown;
+}
+
+/** @internal Exposed for tests. */
+export function createRecorder(config: ReplayRecordConfig, deps: ReplayRecorderDeps) {
+    let stop: (() => void) | undefined;
+    let buffer: string[] = [];
+    let scheduled = false;
+
+    const flush = (): void => {
+        scheduled = false;
+        if (buffer.length) {
+            const lines = buffer;
+            buffer = [];
+            deps.send(lines);
+        }
+    };
+
+    const start = (): void => {
+        if (stop) {
+            return;
+        }
+        stop =
+            deps.record({
+                emit: (event) => {
+                    if (event.type === META) {
+                        flush();
+                    }
+                    buffer.push(JSON.stringify(event));
+                    if (event.type === FULL_SNAPSHOT || endsInteraction(event)) {
+                        flush();
+                    } else if (!scheduled) {
+                        scheduled = true;
+                        deps.setTimeout(flush, FLUSH_MS);
+                    }
+                },
+                checkoutEveryNms: config.checkoutEveryMs,
+                maskAllInputs: config.maskAllInputs,
+                maskTextSelector: config.maskTextSelector,
+                maskTextClass: config.maskTextClass,
+                blockSelector: config.blockSelector,
+                blockClass: config.blockClass,
+                recordCanvas: config.recordCanvas,
+                inlineStylesheet: true,
+                inlineImages: config.inlineImages,
+                collectFonts: config.collectFonts,
+                ...(config.recordCanvas ? { sampling: { canvas: 2 } } : {}),
+                recordAfter: 'DOMContentLoaded',
+            }) ?? undefined;
+    };
+
+    const halt = (): void => {
+        const current = stop;
+        stop = undefined;
+        current?.();
+        buffer = [];
+        scheduled = false;
+    };
+
+    return {
+        start,
+        stop: halt,
+        flush,
+        get recording() {
+            return !!stop;
+        },
+    };
+}
+
+type ElectronProcess = NodeJS.Process & { isMainFrame?: boolean };
+
+/** @internal Exposed for tests; the module runs it on load. */
+export async function installReplay(): Promise<void> {
+    const scope = globalThis as unknown as Record<string, unknown>;
+    if (scope[INSTALLED_FLAG] || typeof window === 'undefined') {
+        return;
+    }
+    scope[INSTALLED_FLAG] = true;
+    const isMainFrame = (process as ElectronProcess).isMainFrame ?? window.self === window.top;
+    if (!isMainFrame) {
+        return;
+    }
+    const ready = (await ipcRenderer.invoke(CHANNELS.replayReady)) as ReplayReadyResponse | null;
+    if (!ready?.config) {
+        return;
+    }
+    const recorder = createRecorder(ready.config, {
+        send: (lines) => ipcRenderer.send(CHANNELS.replayEvents, lines),
+        record,
+        setTimeout: (fn, ms) => setTimeout(fn, ms),
+    });
+    ipcRenderer.on(CHANNELS.replayControl, (_event, message: ReplayControlMessage) => {
+        if (message?.record) {
+            recorder.start();
+        } else {
+            recorder.stop();
+        }
+    });
+    window.addEventListener('pagehide', recorder.flush, true);
+    if (ready.record) {
+        recorder.start();
+    }
+}
+
+installReplay().catch((error: unknown) => {
+    console.error('[bugsplat replay] failed to initialize', error);
+});

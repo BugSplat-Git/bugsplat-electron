@@ -1,3 +1,4 @@
+import type { BugSplatAttachment } from 'bugsplat';
 import { app, dialog } from 'electron';
 import { promises as fs } from 'node:fs';
 import { url as inspectorUrl } from 'node:inspector';
@@ -6,6 +7,7 @@ import { Worker } from 'node:worker_threads';
 import watchdogSource from 'virtual:main-watchdog-worker';
 import type { Logger } from '../../shared/logger';
 import type { BugSplatElectron } from '../client';
+import { readReplayDirectory } from '../replay-segments';
 import {
     DEFAULT_HANG_SETTINGS,
     MAIN_HANG_REPORT_INTERVAL_MS,
@@ -58,6 +60,30 @@ export function defaultPendingHangPath(): string {
 
 let claims = 0;
 
+/** How long before the pending file was written the hung run's recording may have stopped. */
+export const PENDING_REPLAY_WINDOW_MS = 120_000;
+
+/**
+ * At the next launch, the recording the hung run left (moved aside by replay at
+ * `init()`), if it was last written shortly before the pending file.
+ */
+async function previousRunReplay(
+    client: BugSplatElectron,
+    claim: string,
+): Promise<BugSplatAttachment[]> {
+    const previous = client.replay?.previousDirectory;
+    if (!previous) {
+        return [];
+    }
+    const written = (await fs.stat(claim).catch(() => null))?.mtimeMs;
+    if (written === undefined) {
+        return [];
+    }
+    return readReplayDirectory(previous, {
+        newestBetween: [written - PENDING_REPLAY_WINDOW_MS, written + 5000],
+    });
+}
+
 /**
  * Post the hang report(s) the watchdog left on disk through the client (so `beforePost` and the
  * transport apply), under the database, application, version and identity of the session that
@@ -103,6 +129,8 @@ export async function postPendingHang(
                 continue;
             }
             const { report, session } = pending;
+            const replay =
+                postedFrom === 'next-launch' ? await previousRunReplay(client, claim) : undefined;
             await client.report({
                 kind: 'crash',
                 origin: 'main.unresponsive',
@@ -116,6 +144,7 @@ export async function postPendingHang(
                     application: session.application,
                     version: session.version,
                 },
+                replay,
             });
             posted += 1;
         } catch (error) {
@@ -207,6 +236,7 @@ export function installMainUnresponsive(
         // beforePost and a custom transport only exist on main: never bypass them.
         workerMayPost: !resolved.beforePost && resolved.transport === 'node',
         pendingPath: deps.pendingPath,
+        replayDirectory: client.replay?.directory,
     };
 
     let worker: WatchdogWorker;

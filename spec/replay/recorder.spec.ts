@@ -1,0 +1,103 @@
+// @vitest-environment happy-dom
+import { describe, expect, it, vi } from 'vitest';
+import { createRecorder } from '../../src/replay';
+
+type Emit = (event: { type: number; data?: unknown; timestamp: number }) => void;
+
+function setup() {
+    let emit: Emit = () => undefined;
+    const stopRecording = vi.fn();
+    const record = vi.fn((options: { emit: Emit }) => {
+        emit = options.emit;
+        return stopRecording;
+    });
+    const timers: Array<() => void> = [];
+    const send = vi.fn();
+    const recorder = createRecorder(
+        {
+            checkoutEveryMs: 15000,
+            maskAllInputs: true,
+            blockClass: 'private',
+            recordCanvas: false,
+            inlineImages: true,
+            collectFonts: true,
+        },
+        { send, record: record as never, setTimeout: (fn) => timers.push(fn) },
+    );
+    return {
+        recorder,
+        record,
+        stopRecording,
+        send,
+        timers,
+        emit: (e: Parameters<Emit>[0]) => emit(e),
+    };
+}
+
+describe('replay recorder', () => {
+    it('records with checkouts and masking, and ships a snapshot at once', () => {
+        const { recorder, record, send, emit } = setup();
+        recorder.start();
+        recorder.start();
+        expect(record).toHaveBeenCalledTimes(1);
+        expect(record.mock.calls[0][0]).toMatchObject({
+            checkoutEveryNms: 15000,
+            maskAllInputs: true,
+            blockClass: 'private',
+            recordCanvas: false,
+            inlineStylesheet: true,
+            inlineImages: true,
+            collectFonts: true,
+            recordAfter: 'DOMContentLoaded',
+        });
+        emit({ type: 4, data: { width: 1, height: 1 }, timestamp: 1 });
+        emit({ type: 2, data: {}, timestamp: 2 });
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send.mock.calls[0][0].map((line: string) => JSON.parse(line).type)).toEqual([4, 2]);
+    });
+
+    it('batches incremental events and flushes before the next checkout', () => {
+        const { recorder, send, emit, timers } = setup();
+        recorder.start();
+        emit({ type: 3, timestamp: 3 });
+        emit({ type: 3, timestamp: 4 });
+        expect(send).not.toHaveBeenCalled();
+        expect(timers).toHaveLength(1);
+        emit({ type: 4, timestamp: 5 });
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send.mock.calls[0][0]).toHaveLength(2);
+        timers[0]();
+        expect(send.mock.calls[1][0].map((line: string) => JSON.parse(line).type)).toEqual([4]);
+    });
+
+    it('sends clicks and typing at once, with what was waiting before them', () => {
+        const { recorder, send, emit } = setup();
+        recorder.start();
+        emit({ type: 3, data: { source: 0 }, timestamp: 3 });
+        emit({ type: 3, data: { source: 1 }, timestamp: 4 });
+        expect(send).not.toHaveBeenCalled();
+        emit({ type: 3, data: { source: 2, type: 2 }, timestamp: 5 });
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send.mock.calls[0][0]).toHaveLength(3);
+        emit({ type: 3, data: { source: 5, text: '*' }, timestamp: 6 });
+        expect(send).toHaveBeenCalledTimes(2);
+        emit({ type: 3, data: { source: 3 }, timestamp: 7 });
+        emit({ type: 3, data: { source: 2, type: 1 }, timestamp: 8 });
+        emit({ type: 3, data: { source: 2, type: 5 }, timestamp: 9 });
+        expect(send).toHaveBeenCalledTimes(2);
+        emit({ type: 3, data: { source: 2, type: 0 }, timestamp: 10 });
+        expect(send).toHaveBeenCalledTimes(3);
+        expect(send.mock.calls[2][0]).toHaveLength(4);
+    });
+
+    it('stops recording and drops what it has not sent', () => {
+        const { recorder, stopRecording, send, emit } = setup();
+        recorder.start();
+        emit({ type: 3, timestamp: 3 });
+        recorder.stop();
+        expect(stopRecording).toHaveBeenCalledTimes(1);
+        expect(recorder.recording).toBe(false);
+        recorder.flush();
+        expect(send).not.toHaveBeenCalled();
+    });
+});

@@ -21,6 +21,7 @@ export type {
     PendingReport,
     BeforePostHook,
     TrustSender,
+    ReplayOptions,
 } from './options';
 export type { Capabilities } from './capabilities';
 export type { IdentitySnapshot, IdentityPatch } from '../shared/identity';

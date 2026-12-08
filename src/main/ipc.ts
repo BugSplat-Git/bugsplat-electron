@@ -442,9 +442,26 @@ export function installIpc(
         }
     };
 
+    const onReplay = async (event: IpcMainInvokeEvent, raw: unknown): Promise<void> => {
+        try {
+            if (!trust(event) || !updateLimiter.take(limitKey(safe(() => event.sender)))) {
+                return;
+            }
+            const paused = isRecord(raw) ? raw.paused : undefined;
+            if (paused === true) {
+                client.pauseReplay();
+            } else if (paused === false) {
+                client.resumeReplay();
+            }
+        } catch (error) {
+            logger.error('replay handler failed', error);
+        }
+    };
+
     deps.ipcMain.on(CHANNELS.hello, onHello);
     deps.ipcMain.handle(CHANNELS.post, onPost);
     deps.ipcMain.handle(CHANNELS.update, onUpdate);
+    deps.ipcMain.handle(CHANNELS.replay, onReplay);
     const unsubscribe = client.store.subscribe((snapshot) =>
         broadcastIdentity(
             snapshot,
@@ -458,5 +475,6 @@ export function installIpc(
         deps.ipcMain.removeListener(CHANNELS.hello, onHello);
         deps.ipcMain.removeHandler(CHANNELS.post);
         deps.ipcMain.removeHandler(CHANNELS.update);
+        deps.ipcMain.removeHandler(CHANNELS.replay);
     };
 }

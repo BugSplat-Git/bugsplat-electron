@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -386,4 +386,100 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expect(report.files['attachment.txt']?.size).toBeGreaterThan(0);
         expect(await running.exited).toBe(1);
     });
+
+    const REPLAY_MANIFEST = 'bugsplat-replay.json';
+    const replayDir = (running: RunningApp) => join(running.userData, 'bugsplat', 'replay');
+    const recordedTypes = (text: string) =>
+        text
+            .split('\n')
+            .filter(Boolean)
+            .map((line) => (JSON.parse(line) as { type: number }).type);
+    const expectRecordingOnDisk = (running: RunningApp) => {
+        const manifest = JSON.parse(
+            readFileSync(join(replayDir(running), REPLAY_MANIFEST), 'utf8'),
+        );
+        expect(manifest).toMatchObject({ version: 1, sdk: 'electron', format: 'rrweb' });
+        const segment = readFileSync(join(replayDir(running), manifest.files.at(-1)), 'utf8');
+        expect(recordedTypes(segment).slice(0, 2)).toEqual([4, 2]);
+    };
+
+    it('replay: a renderer error carries the rrweb recording of the window', async () => {
+        launch('renderer-throw');
+        const report = await js.waitFor(isCrash);
+        const manifest = JSON.parse(report.files[REPLAY_MANIFEST]?.text ?? '{}');
+        expect(manifest).toMatchObject({
+            version: 1,
+            sdk: 'electron',
+            format: 'rrweb',
+            checkoutEveryMs: 15000,
+            files: ['bugsplat-replay-0.rrweb.ndjson'],
+        });
+        expect(manifest.rrwebVersion).toMatch(/^\d+\.\d+\.\d+$/);
+        expect(typeof manifest.width).toBe('number');
+        expect(report.files['bugsplat-replay-0.rrweb.ndjson']?.size).toBeGreaterThan(1000);
+    });
+
+    it('replay: the recording is on disk after a renderer crash', async () => {
+        const running = launch('renderer-crash');
+        await crashpad.waitFor();
+        expectRecordingOnDisk(running);
+    });
+
+    it('replay: the recording is on disk after a native crash in main', async () => {
+        const running = launch('main-crash');
+        // Older Electron on Linux may neither exit nor upload promptly after the crash.
+        await Promise.race([
+            running.exited,
+            crashpad.waitFor(undefined, 20_000),
+            new Promise((resolve) => setTimeout(resolve, 20_000)),
+        ]).catch(() => undefined);
+        expectRecordingOnDisk(running);
+    });
+
+    const expectRecordingAttached = (report: CapturedRequest) => {
+        const manifest = JSON.parse(report.files[REPLAY_MANIFEST]?.text ?? '{}');
+        expect(manifest.format).toBe('rrweb');
+        expect(manifest.files.length).toBeGreaterThan(0);
+        for (const file of manifest.files) {
+            expect(report.files[file]?.size, file).toBeGreaterThan(1000);
+        }
+    };
+
+    it('replay: a renderer hang report carries the recording', async () => {
+        launch('renderer-hang');
+        expectRecordingAttached(await js.waitFor(isCrash, 110_000));
+    }, 120_000);
+
+    it('replay: the watchdog attaches the recording while main is stuck', async () => {
+        launch('main-hang');
+        const report = await js.waitFor(isMainHang, 30_000);
+        expect(attrs(report)['bugsplat.postedFrom']).toBe('watchdog');
+        expectRecordingAttached(report);
+    }, 60_000);
+
+    it("replay: a hang posted at the next launch carries the hung run's recording", async () => {
+        const env = { BUGSPLAT_E2E_BEFORE_POST: '1', BUGSPLAT_E2E_HANG_MS: '120000' };
+        const hung = launch('main-hang', { extraEnv: env });
+        const pending = pendingHang(hung);
+        const deadline = Date.now() + 30_000;
+        while (!existsSync(pending) && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        await hung.kill();
+        const hungSegment = readFileSync(
+            join(replayDir(hung), 'bugsplat-replay-0.rrweb.ndjson'),
+            'utf8',
+        );
+
+        launch('main-post', {
+            userData: hung.userData,
+            extraEnv: { BUGSPLAT_E2E_BEFORE_POST: '1' },
+        });
+        const report = await js.waitFor(isMainHang, 30_000);
+        expect(attrs(report)['bugsplat.postedFrom']).toBe('next-launch');
+        expectRecordingAttached(report);
+        expect(report.files['bugsplat-replay-0.rrweb.ndjson']?.size).toBe(
+            Buffer.byteLength(hungSegment),
+        );
+    }, 90_000);
 });

@@ -122,6 +122,40 @@ export type BeforePostHook = (
 
 export type TrustSender = (event: IpcMainInvokeEvent | IpcMainEvent) => boolean;
 
+export interface ReplayOptions {
+    /** How often rrweb starts a new segment with a full snapshot. Two segments are kept. Default 15000. */
+    checkoutEveryMs?: number;
+    /** Size cap per segment file; events past it are dropped until the next checkout. Default 5 MB. */
+    maxSegmentBytes?: number;
+    /** Default `true`. */
+    maskAllInputs?: boolean;
+    /** Text in matching elements is replaced with `*`. */
+    maskTextSelector?: string;
+    maskTextClass?: string;
+    /** Matching elements are recorded as empty placeholders of the same size. */
+    blockSelector?: string;
+    blockClass?: string;
+    /** Record `<canvas>` content as sampled images. Default `false` (canvases replay blank). */
+    recordCanvas?: boolean;
+    /** Embed same-origin images in the recording so they show in the player. Default `true`. */
+    inlineImages?: boolean;
+    /** Record fonts the page loads with the `FontFace` API. Default `true`. */
+    collectFonts?: boolean;
+}
+
+export interface ResolvedReplayOptions {
+    checkoutEveryMs: number;
+    maxSegmentBytes: number;
+    maskAllInputs: boolean;
+    maskTextSelector?: string;
+    maskTextClass?: string;
+    blockSelector?: string;
+    blockClass?: string;
+    recordCanvas: boolean;
+    inlineImages: boolean;
+    collectFonts: boolean;
+}
+
 export interface BugSplatElectronOptions {
     /** BugSplat database. Required; without it reporting is disabled (with a warning). */
     database: string;
@@ -159,6 +193,11 @@ export interface BugSplatElectronOptions {
      * main's JavaScript stack (watchdog worker thread + inspector).
      */
     experimentalMainProcessHangs?: boolean;
+    /**
+     * Opt-in, default `false`. Record the focused window's DOM with rrweb, keep the last 15 to 30
+     * seconds on disk and attach it to crash, error and hang reports the SDK sends.
+     */
+    replay?: boolean | ReplayOptions;
     transport?: TransportOption;
     /** Single interception point for every report. Return `null` to drop it. */
     beforePost?: BeforePostHook;
@@ -208,6 +247,7 @@ export interface ResolvedOptions {
     unresponsive: boolean;
     experimentalNativeRendererHangs: boolean;
     experimentalMainProcessHangs: boolean;
+    replay: false | ResolvedReplayOptions;
     transport: TransportOption;
     beforePost?: BeforePostHook;
     trustSender?: TrustSender;
@@ -230,6 +270,47 @@ function resolveGoneReasons(
     return nativeEnabled
         ? [...MINIDUMP_LESS_REASONS]
         : [...MINIDUMP_LESS_REASONS, ...MINIDUMP_REASONS];
+}
+
+function clampInteger(
+    value: number | undefined,
+    fallback: number,
+    min: number,
+    max: number,
+): number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return fallback;
+    }
+    return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+const optionalString = (value: unknown): string | undefined =>
+    typeof value === 'string' && value ? value : undefined;
+
+export function resolveReplay(
+    value: boolean | ReplayOptions | undefined,
+): false | ResolvedReplayOptions {
+    if (!value) {
+        return false;
+    }
+    const options = value === true ? {} : value;
+    return {
+        checkoutEveryMs: clampInteger(options.checkoutEveryMs, 15_000, 1000, 600_000),
+        maxSegmentBytes: clampInteger(
+            options.maxSegmentBytes,
+            5 * 1024 * 1024,
+            64 * 1024,
+            100 * 1024 * 1024,
+        ),
+        maskAllInputs: options.maskAllInputs !== false,
+        maskTextSelector: optionalString(options.maskTextSelector),
+        maskTextClass: optionalString(options.maskTextClass),
+        blockSelector: optionalString(options.blockSelector),
+        blockClass: optionalString(options.blockClass),
+        recordCanvas: options.recordCanvas === true,
+        inlineImages: options.inlineImages !== false,
+        collectFonts: options.collectFonts !== false,
+    };
 }
 
 export function resolveOptions(
@@ -298,6 +379,7 @@ export function resolveOptions(
         unresponsive: options.unresponsive !== false,
         experimentalNativeRendererHangs: options.experimentalNativeRendererHangs === true,
         experimentalMainProcessHangs: options.experimentalMainProcessHangs === true,
+        replay: resolveReplay(options.replay),
         transport: options.transport ?? 'node',
         beforePost: options.beforePost,
         trustSender: options.trustSender,

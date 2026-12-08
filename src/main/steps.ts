@@ -1,7 +1,7 @@
 import { BrowserWindow } from 'electron';
 import { enableJsCallStacks } from './features';
 import type { InitStep } from './init';
-import { installIpc } from './ipc';
+import { installIpc, trustTopLevelFrames } from './ipc';
 import { registerPreloadEverywhere } from './preload-registrar';
 import { installPreloadErrorCapture } from './signals/preload-error';
 import { installProcessGone } from './signals/process-gone';
@@ -12,6 +12,7 @@ import {
     postPendingHang,
 } from './signals/main-unresponsive';
 import { installUnresponsive } from './signals/unresponsive';
+import { installReplay, replayPreloadPath } from './replay';
 
 /** Setup steps run by `init()` after the native reporter and main-process handlers. */
 export function defaultSteps(): InitStep[] {
@@ -61,6 +62,29 @@ export function defaultSteps(): InitStep[] {
                     now: () => Date.now(),
                     isMasBuild: () => process.mas === true,
                 });
+            },
+        },
+
+        {
+            name: 'replay',
+            run: ({ client, options, logger }) => {
+                if (!options.replay || !client.enabled) {
+                    return;
+                }
+                const trustSender = options.trustSender ?? trustTopLevelFrames;
+                client.replay = installReplay(options.replay, logger, (event) => {
+                    try {
+                        return trustSender(event) === true;
+                    } catch {
+                        return false;
+                    }
+                });
+                if (options.preload !== false && options.preload.register) {
+                    registerPreloadEverywhere(options.preload, logger, undefined, {
+                        filePath: replayPreloadPath,
+                        id: 'bugsplat-replay',
+                    });
+                }
             },
         },
 

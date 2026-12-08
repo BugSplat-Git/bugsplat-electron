@@ -116,6 +116,7 @@ That's it. Throw an error in either process, or call `process.crash()`, and the 
 | `unresponsive`                    | `boolean`                    | `true`                           | Report hung renderers, with the JavaScript stack. Requires serving your UI from a custom protocol; see [Renderer hangs](#renderer-hangs).                                                         |
 | `experimentalNativeRendererHangs` | `boolean`                    | `false`                          | Experimental. End a renderer hung outside JavaScript to capture a minidump of it; see [Renderer hangs outside JavaScript](#renderer-hangs-outside-javascript).                                    |
 | `experimentalMainProcessHangs`    | `boolean`                    | `false`                          | Experimental. Report main-process hangs with main's JavaScript stack; see [Main-process hangs (experimental)](#main-process-hangs-experimental).                                                  |
+| `replay`                          | `boolean \| ReplayOptions`   | `false`                          | Opt-in. Attach the last 15 to 30 seconds of the focused window, recorded with rrweb; see [Replay](#replay).                                                                                       |
 | `transport`                       | `'node' \| 'net' \| fetch`   | `'node'`                         | `'net'` sends JS reports through Electron's network stack from an in-memory session (system proxy, PAC and enterprise certificates; your app's cookies are never sent).                           |
 | `beforePost`                      | `(report) => report \| null` |                                  | Inspect, modify or drop (`null`) every report before it is sent.                                                                                                                                  |
 | `trustSender`                     | `(event) => boolean`         | top-level frames, no `<webview>` | Which renderer frames may read the identity, change it and post reports. Set it if your app loads third-party pages in its own windows (see [Identity and attributes](#identity-and-attributes)). |
@@ -134,10 +135,12 @@ bugsplat.setAttribute(key, value); bugsplat.setAttributes({ ... }); bugsplat.rem
 bugsplat.getIdentity();                       // current snapshot
 await bugsplat.post(error, options);          // never rejects; resolves { error, response, original }
 await bugsplat.postFeedback(title, options);  // user feedback
+bugsplat.pauseReplay();                // stop recording (replay only)
+bugsplat.resumeReplay();               // record again, starting with a full snapshot
 bugsplat.crash();                             // process.crash(), for testing
 ```
 
-The renderer client (`init()` / `getClient()` from `@bugsplat/electron/renderer`) has the same setters, `post()` and `postFeedback()`, plus `mode` (`'bridge'`, `'ipc'` or `'http'`) and `getIdentity()`.
+The renderer client (`init()` / `getClient()` from `@bugsplat/electron/renderer`) has the same setters, `post()` and `postFeedback()`, plus `mode` (`'bridge'`, `'ipc'` or `'http'`), `getIdentity()`, `pauseReplay()` and `resumeReplay()`.
 
 ## How it works
 
@@ -223,6 +226,49 @@ The page goes away, as with Chromium's "Exit page" button, which is why this is 
 - **No reports across system sleep, or after `will-quit`.**
 
 The watchdog's code ships inside the main bundle, so it works from `app.asar` and in bundled apps. Electron's `nodeCliInspect` fuse doesn't disable it. Until main stalls, it costs one idle worker thread (about 11 MB).
+
+## Replay
+
+`replay: true` records the focused window's DOM with [rrweb](https://github.com/rrweb-io/rrweb) and attaches the last 15 to 30 seconds to the crash, error and hang reports the SDK sends. Nothing is uploaded unless a report is sent, and feedback reports never carry the recording. Replay is off by default.
+
+```ts
+init({
+    database: process.env.BUGSPLAT_DATABASE!,
+    replay: { blockSelector: '.payment-form', maskTextClass: 'private' },
+});
+```
+
+| Option                              | Default | Description                                                                                       |
+| ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
+| `checkoutEveryMs`                   | `15000` | How often a new segment starts with a full snapshot. Two segments are kept.                       |
+| `maxSegmentBytes`                   | 5 MB    | Size cap per segment. Past it, events are dropped until the next segment and a warning is logged. |
+| `maskAllInputs`                     | `true`  | Replace the value of every input with `*`.                                                        |
+| `maskTextSelector`, `maskTextClass` |         | Replace the text inside matching elements with `*`.                                               |
+| `blockSelector`, `blockClass`       |         | Record matching elements as empty boxes of the same size.                                         |
+| `recordCanvas`                      | `false` | Record `<canvas>` content as images sampled twice a second. Otherwise canvases replay blank.      |
+| `inlineImages`                      | `true`  | Embed same-origin images in each full snapshot so they show in the player.                        |
+| `collectFonts`                      | `true`  | Record fonts loaded with the `FontFace` API.                                                      |
+
+**What you add.** Nothing, when the SDK registers its preloads (the default). `init()` registers a second preload, `dist/replay.js`, only when `replay` is on; it works with `contextIsolation` and `sandbox`, and needs no Content Security Policy change. If you bundle the preload yourself (`preload: { register: false }`), also `import '@bugsplat/electron/replay'` from your preload.
+
+**Pausing.** Call `pauseReplay()` on screens that show account, chat or payment details, from the main process or from the renderer client, and `resumeReplay()` when they close. Nothing is recorded while paused. Resuming starts a new segment with a full snapshot.
+
+**How it works.** rrweb runs in the preload of the focused window (or the first window to load) and sends its events to the main process every 250 ms. The main process appends them to `<userData>/bugsplat/replay/bugsplat-replay-0.rrweb.ndjson` and `bugsplat-replay-1.rrweb.ndjson`, one event per line, so the recording survives a renderer crash. Every `checkoutEveryMs`, rrweb takes a full snapshot and the older file is restarted with it. `bugsplat-replay.json` lists the files oldest first, with the rrweb version and window size. When another window gets focus, recording moves to it and starts a new segment, so one file never mixes windows. `beforePost` receives the files as attachments and can remove them.
+
+**Which reports carry it.**
+
+- JavaScript errors in main and renderers, `post()` calls, renderer hangs, main-process hangs and process-gone reports, on every platform.
+- A main-process hang posted at the next launch carries the recording of the run that hung. At startup the SDK moves the previous run's recording to `<userData>/bugsplat/replay-previous` so it is never attached to the new run's reports.
+- Native crashes (minidumps) don't carry it: Electron's `crashReporter` can't attach files. The recording is still on disk after a native crash, in `replay` and then in `replay-previous` after the next launch.
+
+**What looks different in the replay.** The player loads nothing from the network or from your app, so images and styles show only if the recording contains them. Stylesheets and same-origin images (including `file://` and custom protocols such as `app://`) are embedded at every full snapshot; images embedded this way add their size to each segment (about 700 KB per segment for 1 MB of PNGs in our measurements, well under the 5 MB cap). The rest differs:
+
+- Cross-origin images, video, iframes from other origins and anything referenced by CSS `url()` or `@import` (background images, web fonts declared with `@font-face`) don't load. Text uses fallback fonts.
+- `<canvas>` and WebGL content is blank unless `recordCanvas` is on.
+- Input values are `*` (`maskAllInputs`), and masked or blocked elements appear as configured.
+- Nothing is recorded while paused, and the replay jumps to the snapshot taken on resume.
+
+**Limits.** rrweb runs in the preload's isolated world. It sees the DOM, mutations, scrolling, mouse and input events, but not CSS rules a page adds with `CSSStyleSheet.insertRule()` after a segment's full snapshot (those appear at the next snapshot), nor fonts a page script loads with `FontFace`. `<webview>` guests and pages that fail `trustSender` are never recorded.
 
 ## Identity and attributes
 
