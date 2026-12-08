@@ -109,8 +109,8 @@ function serveApp(): void {
         if (relative.startsWith('..') || path.isAbsolute(relative)) {
             return new Response('Forbidden', { status: 403 });
         }
-        const response = await net.fetch(pathToFileURL(filePath).toString());
-        if (!response.ok) {
+        const response = await net.fetch(pathToFileURL(filePath).toString()).catch(() => null);
+        if (!response?.ok) {
             return new Response('Not found', { status: 404 });
         }
         const headers = withJsCallStackPolicy({
