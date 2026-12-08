@@ -39,6 +39,7 @@ export function launchExample(options: LaunchOptions): RunningApp {
     const env: NodeJS.ProcessEnv = {
         ...process.env,
         BUGSPLAT_E2E: '1',
+        BUGSPLAT_HIDDEN: '1',
         BUGSPLAT_E2E_SUBMIT_URL: options.submitUrl,
         BUGSPLAT_CRASH_POST_URL: options.jsUrl,
         BUGSPLAT_FEEDBACK_POST_URL: options.jsUrl,
