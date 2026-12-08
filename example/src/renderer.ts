@@ -60,10 +60,21 @@ function spinForever(): void {
     }
 }
 
+// The settings file doesn't exist: the failed request shows up as a network breadcrumb.
+async function fetchSettings(): Promise<void> {
+    const response = await fetch('app://bundle/settings.json?user=fred').catch(() => null);
+    if (!response?.ok) {
+        console.warn(`Settings not found (HTTP ${response?.status ?? 'error'}), using defaults`);
+    }
+}
+
 async function runRendererScenario(name: string): Promise<void> {
     log(`scenario: ${name}`);
+    // A breadcrumb for every demo button, sent with the next report from any process.
+    client.addBreadcrumb('Demo started', { category: 'ui', data: { scenario: name } });
     switch (name) {
         case 'renderer-throw':
+            await fetchSettings();
             setTimeout(() => rendererFrame0('renderer-throw'), 10);
             return;
         case 'renderer-reject':
@@ -101,6 +112,7 @@ async function runRendererScenario(name: string): Promise<void> {
             return;
         }
         case 'renderer-crash':
+            console.error('Crashing the renderer on purpose');
             window.demo.crashRenderer();
             return;
         case 'renderer-hang':
@@ -164,6 +176,7 @@ identityForm.addEventListener('submit', (event) => {
     if (user) client.setUser(user);
     if (email) client.setEmail(email);
     if (appKey) client.setAppKey(appKey);
+    client.addBreadcrumb('Identity updated', { category: 'ui' });
     log(`identity updated (user=${user || '-'}, email=${email || '-'}, key=${appKey || '-'})`);
 });
 
@@ -178,5 +191,6 @@ replayToggle.addEventListener('click', () => {
     replayPaused = !replayPaused;
     void (replayPaused ? client.pauseSessionReplay() : client.resumeSessionReplay());
     replayToggle.textContent = replayPaused ? 'Resume session replay' : 'Pause session replay';
+    client.addBreadcrumb(replayPaused ? 'Session replay paused' : 'Session replay resumed');
     log(replayPaused ? 'session replay paused' : 'session replay resumed');
 });

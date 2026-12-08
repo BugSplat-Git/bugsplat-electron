@@ -5,7 +5,7 @@
 import { app, Menu, utilityProcess, type BrowserWindow } from 'electron';
 import { existsSync } from 'node:fs';
 import * as path from 'node:path';
-import type { BugSplatElectron } from '@bugsplat/electron';
+import { addBreadcrumb, type BugSplatElectron } from '@bugsplat/electron';
 import {
     loadUserSettings,
     spinMainThread,
@@ -49,6 +49,10 @@ export function isScenario(name: string): name is ScenarioName {
     );
 }
 
+function isMainScenario(name: ScenarioName): boolean {
+    return (MAIN_SCENARIOS as readonly string[]).includes(name);
+}
+
 export interface ScenarioContext {
     bugsplat: BugSplatElectron;
     window: BrowserWindow | null;
@@ -58,6 +62,9 @@ export interface ScenarioContext {
 
 export async function runScenario(name: ScenarioName, ctx: ScenarioContext): Promise<string> {
     ctx.log(`running scenario: ${name}`);
+    if (isMainScenario(name)) {
+        addBreadcrumb('Demo started', { category: 'ui', data: { scenario: name } });
+    }
     switch (name) {
         case 'main-throw':
             setTimeout(() => uncaughtException('main-throw'), 10);
@@ -85,6 +92,7 @@ export async function runScenario(name: ScenarioName, ctx: ScenarioContext): Pro
             }
         }
         case 'main-crash':
+            console.warn('Crashing the main process on purpose');
             // Late enough for the session recording to have its first snapshot on disk.
             setTimeout(() => process.crash(), 500);
             return 'crashing the main process natively';

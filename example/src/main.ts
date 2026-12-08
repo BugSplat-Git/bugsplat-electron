@@ -6,7 +6,7 @@
 import { app, BrowserWindow, ipcMain, net, protocol, shell } from 'electron';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { init, withJsCallStackPolicy } from '@bugsplat/electron';
+import { addBreadcrumb, init, withJsCallStackPolicy } from '@bugsplat/electron';
 import { isScenario, runScenario, type ScenarioContext } from './scenarios';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -25,6 +25,9 @@ if (scenarioArg === 'renderer-oom') {
 }
 
 const log = (message: string): void => console.log(`[example] ${message}`);
+
+// Breadcrumbs left before init() are kept.
+addBreadcrumb('App starting', { category: 'lifecycle', data: { e2e } });
 
 // Call init() at the top level, before the app is ready.
 const bugsplat = init({
@@ -59,6 +62,11 @@ const bugsplat = init({
                   maskTextClass: 'bugsplat-mask',
                   attachToNativeCrashes: process.env.BUGSPLAT_E2E_NATIVE_DIRECT !== '1',
               },
+    // Breadcrumbs are on by default and go with every report the SDK sends. Native crashes carry
+    // them whenever the SDK sends the dumps itself, as it does with session replay on.
+    breadcrumbs: {
+        attachToNativeCrashes: process.env.BUGSPLAT_E2E_BREADCRUMBS_NATIVE === '1' || undefined,
+    },
     // e2e: prove main-process hang reports go through beforePost when one is set.
     beforePost:
         process.env.BUGSPLAT_E2E_BEFORE_POST === '1'

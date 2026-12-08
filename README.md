@@ -117,6 +117,7 @@ That's it. Throw an error in either process, or call `process.crash()`, and the 
 | `experimentalNativeRendererHangs` | `boolean`                         | `false`                          | Experimental. End a renderer hung outside JavaScript to capture a minidump of it; see [Renderer hangs outside JavaScript](#renderer-hangs-outside-javascript).                                    |
 | `experimentalMainProcessHangs`    | `boolean`                         | `false`                          | Experimental. Report main-process hangs with main's JavaScript stack; see [Main-process hangs (experimental)](#main-process-hangs-experimental).                                                  |
 | `sessionReplay`                   | `boolean \| SessionReplayOptions` | `false`                          | Opt-in. Attach the last 15 to 30 seconds of the focused window, recorded with rrweb; see [Session replay](#session-replay).                                                                       |
+| `breadcrumbs`                     | `boolean \| BreadcrumbsOptions`   | `true`                           | Breadcrumbs and log lines attached to the reports the SDK sends; see [Breadcrumbs](#breadcrumbs).                                                                                                 |
 | `transport`                       | `'node' \| 'net' \| fetch`        | `'node'`                         | `'net'` sends JS reports through Electron's network stack from an in-memory session (system proxy, PAC and enterprise certificates; your app's cookies are never sent).                           |
 | `beforePost`                      | `(report) => report \| null`      |                                  | Inspect, modify or drop (`null`) every report before it is sent.                                                                                                                                  |
 | `trustSender`                     | `(event) => boolean`              | top-level frames, no `<webview>` | Which renderer frames may read the identity, change it and post reports. Set it if your app loads third-party pages in its own windows (see [Identity and attributes](#identity-and-attributes)). |
@@ -135,12 +136,13 @@ bugsplat.setAttribute(key, value); bugsplat.setAttributes({ ... }); bugsplat.rem
 bugsplat.getIdentity();                       // current snapshot
 await bugsplat.post(error, options);          // never rejects; resolves { error, response, original }
 await bugsplat.postFeedback(title, options);  // user feedback
+bugsplat.addBreadcrumb(message, options);     // see Breadcrumbs
 bugsplat.pauseSessionReplay();                // stop recording (sessionReplay only)
 bugsplat.resumeSessionReplay();               // record again, starting with a full snapshot
 bugsplat.crash();                             // process.crash(), for testing
 ```
 
-The renderer client (`init()` / `getClient()` from `@bugsplat/electron/renderer`) has the same setters, `post()` and `postFeedback()`, plus `mode` (`'bridge'`, `'ipc'` or `'http'`), `getIdentity()`, `pauseSessionReplay()` and `resumeSessionReplay()`.
+The renderer client (`init()` / `getClient()` from `@bugsplat/electron/renderer`) has the same setters, `post()` and `postFeedback()`, plus `mode` (`'bridge'`, `'ipc'` or `'http'`), `getIdentity()`, `addBreadcrumb()`, `pauseSessionReplay()` and `resumeSessionReplay()`.
 
 ## How it works
 
@@ -277,6 +279,64 @@ init({
 - Nothing is recorded while paused, and the replay jumps to the snapshot taken on resume.
 
 **Limits.** rrweb runs in the preload's isolated world. It sees the DOM, mutations, scrolling, mouse and input events, but not CSS rules a page adds with `CSSStyleSheet.insertRule()` after a segment's full snapshot (those appear at the next snapshot), nor fonts a page script loads with `FontFace`. `<webview>` guests and pages that fail `trustSender` are never recorded.
+
+## Breadcrumbs
+
+Breadcrumbs are short notes about what happened before a report: a window opening, a request failing, a step your app marks. The SDK keeps the last 128 breadcrumbs and, separately, the last 256 console warnings and errors, so log lines never push breadcrumbs out. Every crash, error and hang report the SDK sends carries them as `bugsplat-breadcrumbs.ndjson`. They are on by default and work with or without session replay. When both are on, breadcrumbs and recording share one clock, so they line up in time.
+
+Leave your own from the main process, before or after `init()`, or from a renderer:
+
+```ts
+import { addBreadcrumb } from '@bugsplat/electron';
+
+addBreadcrumb('Opened settings', { category: 'ui', data: { tab: 'privacy' } });
+```
+
+```ts
+import { addBreadcrumb } from '@bugsplat/electron/renderer';
+
+addBreadcrumb('Checkout started', { level: 'info', data: { items: 3 } });
+```
+
+`level` is `debug`, `info` (the default), `warning`, `error` or `fatal`. `data` holds strings, numbers and booleans. An entry's category, message and data together are kept under 512 bytes: a longer message is cut and its data dropped. An entry that repeats the one before it is counted rather than added again. Renderer breadcrumbs travel through the SDK preload, from pages that pass `trustSender`; without the preload they are ignored.
+
+The SDK also adds these, each with its own switch under `automatic`:
+
+| Switch       | Category     | What                                                                                 |
+| ------------ | ------------ | ------------------------------------------------------------------------------------ |
+| `navigation` | `navigation` | Pages that fail to load.                                                             |
+| `window`     | `window`     | Windows created, closed, focused, blurred, full screen, unresponsive and responsive. |
+| `process`    | `process`    | Renderer and child processes that go away.                                           |
+| `lifecycle`  | `lifecycle`  | Suspend, resume, screen lock and unlock, and quit.                                   |
+| `network`    | `network`    | Failed requests and responses with status 400 or above. The query string is removed. |
+| `update`     | `update`     | Events from Electron's `autoUpdater`.                                                |
+| `error`      | `error`      | Each error report the SDK sends.                                                     |
+| `console`    | log lines    | Console messages from renderers (`console`) and from the main process (`main`).      |
+
+Clicks, typing and page changes are not added as breadcrumbs: with session replay on, the recording already shows them.
+
+```ts
+init({
+    database: process.env.BUGSPLAT_DATABASE!,
+    breadcrumbs: {
+        logLevel: 'error',
+        automatic: { network: false },
+        beforeAdd: (breadcrumb) => (breadcrumb.message.includes('token') ? null : breadcrumb),
+    },
+});
+```
+
+| Option                  | Default   | Description                                                                                                                   |
+| ----------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`               | `true`    | `false` (or `breadcrumbs: false`) keeps nothing.                                                                              |
+| `automatic`             | all on    | One switch per source above.                                                                                                  |
+| `logLevel`              | `warning` | Lowest console level kept as a log line.                                                                                      |
+| `beforeAdd`             |           | Receives each entry and returns it, changed or not, or `null` to drop it.                                                     |
+| `attachToNativeCrashes` |           | Native crash reports carry breadcrumbs whenever the SDK sends the minidumps itself, which session replay turns on. See below. |
+
+**Native crashes.** Electron's `crashReporter` can't attach files to a minidump, so breadcrumbs go with native crashes only when the SDK sends the minidumps itself, as described in [Native crashes](#native-crashes-with-session-replay). With session replay on, that is the default. With session replay off, set `attachToNativeCrashes: true` to have the SDK send them, with the same trade-off: a main-process crash is then sent at the next launch. `attachToNativeCrashes: false` never attaches breadcrumbs to native crashes.
+
+**On disk.** The main process keeps breadcrumbs in memory and appends them to `<userData>/bugsplat/breadcrumbs`, so a main-process crash doesn't lose them. At startup the previous run's breadcrumbs move to `breadcrumbs-previous`, for reports from that run that are sent at this launch. `beforePost` receives the file as an attachment and can remove it.
 
 ## Identity and attributes
 
