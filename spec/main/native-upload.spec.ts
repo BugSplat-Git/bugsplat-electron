@@ -1,0 +1,373 @@
+import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
+import { describe, expect, it, vi } from 'vitest';
+import { readMinidumpUploadInfo } from '../../src/main/minidump';
+import {
+    NATIVE_UPLOAD_LIMITS,
+    NativeUploader,
+    buildUploadForm,
+    listDumps,
+    uploadUrl,
+} from '../../src/main/native-upload';
+import { resolveOptions, usesSdkNativeUpload } from '../../src/main/options';
+import { REPLAY_MANIFEST, SEGMENT_FILES } from '../../src/main/replay-segments';
+import { buildMinidump } from '../helpers/minidump';
+
+const NOW = 1_800_000_000_000;
+const DAY = 24 * 60 * 60 * 1000;
+const PREVIOUS_MANIFEST = JSON.stringify({
+    version: 1,
+    sdk: 'electron',
+    format: 'rrweb',
+    rrwebVersion: '2.3.1',
+    checkoutEveryMs: 15000,
+    width: 800,
+    height: 600,
+    files: [SEGMENT_FILES[0]],
+});
+const uuid = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
+
+const parameters = {
+    prod: 'Electron',
+    ver: '45.5.0',
+    _productName: 'App',
+    _version: '45.5.0',
+    process_type: 'renderer',
+    platform: 'darwin',
+    product: 'App',
+    version: '1.0.0',
+    key: 'en-US',
+    user: 'Fred',
+    email: 'fred@bugsplat.com',
+    plan: 'pro',
+};
+
+interface Posted {
+    url: string;
+    fields: Record<string, string>;
+    files: Record<string, string>;
+    gzip: boolean;
+}
+
+function setup(options: { compress?: boolean; replay?: boolean } = {}) {
+    const root = mkdtempSync(join(tmpdir(), 'bugsplat-native-'));
+    const database = join(root, 'Crashpad');
+    const previous = join(root, 'replay-previous');
+    const statePath = join(root, 'native-uploads.json');
+    let now = NOW;
+    const posted: Posted[] = [];
+    const responses: Array<number | Error> = [];
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+        const next = responses.shift() ?? 200;
+        const headers = init.headers as Record<string, string>;
+        let body = Buffer.from(init.body as Uint8Array);
+        const gzip = headers['content-encoding'] === 'gzip';
+        if (gzip) {
+            body = gunzipSync(body);
+        }
+        const form = await new Response(body, {
+            headers: { 'content-type': headers['content-type'] },
+        }).formData();
+        const fields: Record<string, string> = {};
+        const files: Record<string, string> = {};
+        for (const [name, value] of form.entries()) {
+            if (typeof value === 'string') {
+                fields[name] = value;
+            } else {
+                files[name] = name === 'upload_file_minidump' ? value.name : await value.text();
+            }
+        }
+        if (next instanceof Error) {
+            throw next;
+        }
+        posted.push({ url, fields, files, gzip });
+        return new Response('ok', { status: next });
+    });
+    const logger = { log: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const currentReplay = vi.fn(async () => [
+        { filename: REPLAY_MANIFEST, data: new TextEncoder().encode('{"current":true}') },
+    ]);
+    const addDump = (n: number, ageMs: number, directory = 'completed', extra = {}) => {
+        mkdirSync(join(database, directory), { recursive: true });
+        const path = join(database, directory, `${uuid(n)}.dmp`);
+        writeFileSync(path, buildMinidump({ process: { ...parameters, ...extra } }));
+        const at = (now - ageMs) / 1000;
+        utimesSync(path, at, at);
+        return path;
+    };
+    const writePrevious = (ageMs: number) => {
+        mkdirSync(previous, { recursive: true });
+        writeFileSync(join(previous, REPLAY_MANIFEST), PREVIOUS_MANIFEST);
+        writeFileSync(join(previous, SEGMENT_FILES[0]), '{"type":4}\n');
+        const at = (now - ageMs) / 1000;
+        utimesSync(join(previous, SEGMENT_FILES[0]), at, at);
+    };
+    const uploader = () =>
+        new NativeUploader({
+            databasePath: database,
+            statePath,
+            submitUrl: 'https://fred.bugsplat.com/post/electron/v2/crash.php',
+            compress: options.compress ?? true,
+            fetch: fetch as never,
+            logger,
+            currentReplay,
+            previousReplayDirectory: options.replay === false ? null : previous,
+            now: () => now,
+            sleep: async (ms) => {
+                now += ms;
+            },
+        });
+    const state = () => JSON.parse(readFileSync(statePath, 'utf8'));
+    return {
+        database,
+        posted,
+        responses,
+        fetch,
+        logger,
+        currentReplay,
+        addDump,
+        writePrevious,
+        uploader,
+        state,
+        advance: (ms: number) => (now += ms),
+    };
+}
+
+describe('readMinidumpUploadInfo', () => {
+    it('reads the fields Crashpad would upload, first value of a key winning', () => {
+        const info = readMinidumpUploadInfo(
+            buildMinidump({
+                reportId: '65e86b4b-cae3-4e86-9b9e-62e19dc4c653',
+                clientId: '7fc58ce6-8b38-41f0-82b5-6459e29bb4c9',
+                process: { product: 'App', user: 'Fred' },
+                module: { user: 'Barney', pid: '42' },
+                lists: ['one', 'two'],
+                objects: { 'electron.v8-oom.heap.limit': '4096', product: 'Other' },
+            }),
+        );
+        expect(info).toEqual({
+            reportId: '65e86b4b-cae3-4e86-9b9e-62e19dc4c653',
+            clientId: '7fc58ce6-8b38-41f0-82b5-6459e29bb4c9',
+            parameters: {
+                product: 'App',
+                user: 'Fred',
+                pid: '42',
+                'electron.v8-oom.heap.limit': '4096',
+                list_annotations: 'one\ntwo',
+                guid: '7fc58ce6-8b38-41f0-82b5-6459e29bb4c9',
+            },
+        });
+    });
+
+    it('rejects files that are not complete Crashpad minidumps', () => {
+        const dump = buildMinidump({ process: parameters });
+        expect(readMinidumpUploadInfo(new Uint8Array(16))).toBeNull();
+        expect(readMinidumpUploadInfo(dump.subarray(0, dump.length - 40))).toBeNull();
+        expect(readMinidumpUploadInfo(new TextEncoder().encode('MDMP not really'))).toBeNull();
+    });
+});
+
+describe('upload request', () => {
+    it('posts to the submit URL with the query Crashpad adds', () => {
+        expect(uploadUrl('https://x/crash.php', { prod: 'Electron', ver: '45', guid: 'g' })).toBe(
+            'https://x/crash.php?product=Electron&version=45&guid=g',
+        );
+        expect(uploadUrl('https://x/crash.php?a=1', { guid: 'g' })).toBe(
+            'https://x/crash.php?a=1&guid=g',
+        );
+    });
+
+    it('sends every parameter as a field, the dump and each recording file', async () => {
+        const form = buildUploadForm(
+            { product: 'App', 'bugsplat.sdk': '@bugsplat/electron/1' },
+            { id: uuid(1), data: new Uint8Array([1, 2]) },
+            [{ filename: REPLAY_MANIFEST, data: new Uint8Array([3]) }],
+        );
+        expect([...form.keys()]).toEqual([
+            'product',
+            'bugsplat.sdk',
+            'upload_file_minidump',
+            REPLAY_MANIFEST,
+        ]);
+        expect((form.get('upload_file_minidump') as File).name).toBe(`${uuid(1)}.dmp`);
+        expect((form.get(REPLAY_MANIFEST) as File).name).toBe(REPLAY_MANIFEST);
+    });
+});
+
+describe('listDumps', () => {
+    it('finds dumps in pending, completed and the Windows reports folder, but not new', async () => {
+        const { database, addDump } = setup();
+        addDump(1, 1000, 'pending');
+        addDump(2, 2000, 'completed');
+        addDump(3, 3000, 'reports');
+        addDump(4, 500, 'new');
+        writeFileSync(join(database, 'completed', `${uuid(2)}.meta`), '');
+        expect((await listDumps(database)).map((dump) => dump.id)).toEqual([
+            uuid(1),
+            uuid(2),
+            uuid(3),
+        ]);
+    });
+});
+
+describe('NativeUploader', () => {
+    it("sends a dump from the last run with that run's recording, once", async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        test.writePrevious(70_000);
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+        const [post] = test.posted;
+        expect(post.gzip).toBe(true);
+        expect(post.url).toBe(
+            'https://fred.bugsplat.com/post/electron/v2/crash.php?product=Electron&version=45.5.0&guid=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+        );
+        expect(post.fields).toEqual({
+            ...parameters,
+            guid: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+        });
+        expect(post.files).toEqual({
+            upload_file_minidump: `${uuid(1)}.dmp`,
+            [REPLAY_MANIFEST]: PREVIOUS_MANIFEST,
+            [SEGMENT_FILES[0]]: '{"type":4}\n',
+        });
+        expect(test.state().reports[uuid(1)].status).toBe('sent');
+
+        expect(await test.uploader().uploadEarlierDumps()).toBe(0);
+        expect(test.posted).toHaveLength(1);
+    });
+
+    it('sends no recording that ended long before the dump', async () => {
+        const test = setup({ compress: false });
+        test.addDump(1, 60_000);
+        test.writePrevious(60_000 + NATIVE_UPLOAD_LIMITS.pairWindowMs + 1000);
+        await test.uploader().uploadEarlierDumps();
+        expect(test.posted[0].gzip).toBe(false);
+        expect(Object.keys(test.posted[0].files)).toEqual(['upload_file_minidump']);
+    });
+
+    it('sends at most maxPerLaunch dumps per launch, newest first, and the rest later', async () => {
+        const test = setup();
+        for (let n = 1; n <= 7; n++) {
+            test.addDump(n, n * 60_000);
+        }
+        expect(await test.uploader().uploadEarlierDumps()).toBe(NATIVE_UPLOAD_LIMITS.maxPerLaunch);
+        expect(test.posted.map((post) => post.files.upload_file_minidump)).toEqual(
+            [1, 2, 3, 4, 5].map((n) => `${uuid(n)}.dmp`),
+        );
+        expect(await test.uploader().uploadEarlierDumps()).toBe(2);
+    });
+
+    it('never sends dumps older than maxAgeMs', async () => {
+        const test = setup();
+        test.addDump(1, NATIVE_UPLOAD_LIMITS.maxAgeMs + DAY);
+        expect(await test.uploader().uploadEarlierDumps()).toBe(0);
+        expect(test.fetch).not.toHaveBeenCalled();
+        expect(test.state().reports[uuid(1)].status).toBe('skipped');
+    });
+
+    it('retries with backoff, keeps the dump for the next launch, then gives up', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        const tries = NATIVE_UPLOAD_LIMITS.retryDelaysMs.length + 1;
+        for (let run = 1; run <= NATIVE_UPLOAD_LIMITS.maxRuns; run++) {
+            test.responses.push(...Array.from({ length: tries }, () => new Error('offline')));
+            expect(await test.uploader().uploadEarlierDumps()).toBe(0);
+            expect(test.state().reports[uuid(1)]).toMatchObject({ status: 'trying', runs: run });
+        }
+        expect(test.fetch).toHaveBeenCalledTimes(tries * NATIVE_UPLOAD_LIMITS.maxRuns);
+        expect(await test.uploader().uploadEarlierDumps()).toBe(0);
+        expect(test.state().reports[uuid(1)].status).toBe('skipped');
+        expect(test.fetch).toHaveBeenCalledTimes(tries * NATIVE_UPLOAD_LIMITS.maxRuns);
+    });
+
+    it('sends a dump next launch when the app died during the upload', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        writeFileSync(
+            join(test.database, '..', 'native-uploads.json'),
+            JSON.stringify({
+                version: 1,
+                reports: { [uuid(1)]: { status: 'trying', runs: 1, at: NOW } },
+            }),
+        );
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+        expect(test.state().reports[uuid(1)]).toMatchObject({ status: 'sent', runs: 2 });
+    });
+
+    it('recovers from a server error by retrying, and gives up on a rejection', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        test.addDump(2, 120_000);
+        test.responses.push(503, 200, 400);
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+        expect(test.state().reports[uuid(1)].status).toBe('sent');
+        expect(test.state().reports[uuid(2)].status).toBe('skipped');
+    });
+
+    it('sends the dump of a process that just went away with the current recording', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        const uploader = test.uploader();
+        test.advance(10_000);
+        test.addDump(2, 2_000);
+        expect(await uploader.onProcessGone()).toBe(1);
+        expect(test.posted).toHaveLength(1);
+        expect(test.posted[0].files.upload_file_minidump).toBe(`${uuid(2)}.dmp`);
+        expect(test.posted[0].files[REPLAY_MANIFEST]).toBe('{"current":true}');
+        expect(await uploader.onProcessGone()).toBe(0);
+        expect(test.posted).toHaveLength(1);
+    });
+
+    it('sends a dump written during the run as soon as it appears', async () => {
+        const test = setup();
+        mkdirSync(join(test.database, 'completed'), { recursive: true });
+        const uploader = test.uploader();
+        const stop = uploader.watch();
+        try {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            test.addDump(3, 0);
+            const deadline = Date.now() + 5_000;
+            while (!test.posted.length && Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+        } finally {
+            stop();
+        }
+        expect(test.posted).toHaveLength(1);
+        expect(test.posted[0].files[REPLAY_MANIFEST]).toBe('{"current":true}');
+    });
+
+    it('stops looking for a dump that never appears', async () => {
+        const test = setup();
+        expect(await test.uploader().onProcessGone()).toBe(0);
+        expect(test.fetch).not.toHaveBeenCalled();
+    });
+
+    it('skips a dump it cannot read once it is old enough not to be in progress', async () => {
+        const test = setup();
+        const path = test.addDump(1, 120_000);
+        writeFileSync(path, 'garbage');
+        utimesSync(path, (NOW - 120_000) / 1000, (NOW - 120_000) / 1000);
+        expect(await test.uploader().uploadEarlierDumps()).toBe(0);
+        expect(test.state().reports[uuid(1)].status).toBe('skipped');
+    });
+});
+
+describe('usesSdkNativeUpload', () => {
+    const uses = (options: Parameters<typeof resolveOptions>[0]) =>
+        usesSdkNativeUpload(resolveOptions(options, { appName: 'a', appVersion: '1' }));
+
+    it('is on only with replay, native reporting and uploads all on', () => {
+        expect(uses({ database: 'fred', replay: true })).toBe(true);
+        expect(uses({ database: 'fred' })).toBe(false);
+        expect(uses({ database: 'fred', replay: false })).toBe(false);
+        expect(uses({ database: 'fred', replay: { attachToNativeCrashes: false } })).toBe(false);
+        expect(uses({ database: 'fred', replay: true, native: false })).toBe(false);
+        expect(uses({ database: 'fred', replay: true, native: { uploadToServer: false } })).toBe(
+            false,
+        );
+        expect(uses({ database: '', replay: true })).toBe(false);
+    });
+});

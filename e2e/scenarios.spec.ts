@@ -201,9 +201,15 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expect(feedback.fields.user).toBe('Fred');
     });
 
+    const fromCrashpad = (request: CapturedRequest): boolean =>
+        /^Crashpad\//.test(String(request.headers['user-agent'] ?? ''));
+    const replayOff = { extraEnv: { BUGSPLAT_REPLAY: '0' } };
+
     it('main-crash: native crash in main uploads a minidump with identity crash keys', async () => {
-        launch('main-crash');
+        launch('main-crash', replayOff);
         const crash = await crashpad.waitFor();
+        expect(fromCrashpad(crash)).toBe(true);
+        expect(Object.keys(crash.files)).toEqual(['upload_file_minidump']);
         expectProcessType(crash, 'browser');
         expect(crash.fields.prod).toBe('Electron');
         expect(crash.fields.ver).toBe(electronVersion);
@@ -249,7 +255,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
     it.skipIf(!existsSync(exampleAddon))(
         'addon-crash: native addon crash uploads a minidump',
         async () => {
-            launch('addon-crash');
+            launch('addon-crash', replayOff);
             const crash = await crashpad.waitFor();
             expectProcessType(crash, 'browser');
             expect(crash.files.upload_file_minidump?.magic).toBe('MDMP');
@@ -425,15 +431,70 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expectRecordingOnDisk(running);
     });
 
+    const crashMain = async (extra: Partial<LaunchOptions> = {}): Promise<RunningApp> => {
+        const running = launch('main-crash', extra);
+        // Older Electron on Linux may not exit promptly after the crash.
+        await Promise.race([running.exited, new Promise((resolve) => setTimeout(resolve, 15_000))]);
+        await running.kill();
+        return running;
+    };
+
     it('replay: the recording is on disk after a native crash in main', async () => {
-        const running = launch('main-crash');
-        // Older Electron on Linux may neither exit nor upload promptly after the crash.
-        await Promise.race([
-            running.exited,
-            crashpad.waitFor(undefined, 20_000),
-            new Promise((resolve) => setTimeout(resolve, 20_000)),
-        ]).catch(() => undefined);
-        expectRecordingOnDisk(running);
+        expectRecordingOnDisk(await crashMain());
+    });
+
+    const expectDumpWithRecording = (crash: CapturedRequest) => {
+        expect(fromCrashpad(crash)).toBe(false);
+        expect(crash.files.upload_file_minidump?.magic).toBe('MDMP');
+        expect(crash.fields.prod).toBe('Electron');
+        expect(crash.fields.ver).toBe(electronVersion);
+        expect(crash.fields.guid).toMatch(/^[0-9a-f-]{36}$/);
+        expectIdentity(crash.fields, true);
+        expectRecordingAttached(crash);
+    };
+
+    it('replay: a renderer minidump is sent by the SDK with the recording, once', async () => {
+        const running = launch('renderer-crash');
+        const crash = await crashpad.waitFor();
+        expectDumpWithRecording(crash);
+        expectProcessType(crash, 'renderer');
+        expect(crash.fields.page).toBe('index');
+        await js.expectNone();
+        const state = join(running.userData, 'bugsplat', 'native-uploads.json');
+        const deadline = Date.now() + 10_000;
+        while (!readFileSync(state, 'utf8').includes('"sent"') && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        await running.kill();
+
+        launch('main-post', { userData: running.userData });
+        await js.waitFor(isCrash);
+        await crashpad.expectNone((request) => request !== crash, 8_000);
+    }, 60_000);
+
+    it("replay: a main-process minidump is sent at the next launch with the crashed run's recording", async () => {
+        const crashed = await crashMain();
+        expect(crashpad.requests).toHaveLength(0);
+        const crashedSegment = readFileSync(
+            join(replayDir(crashed), 'bugsplat-replay-0.rrweb.ndjson'),
+            'utf8',
+        );
+
+        launch('main-post', { userData: crashed.userData });
+        const crash = await crashpad.waitFor(undefined, 30_000);
+        expectDumpWithRecording(crash);
+        expectProcessType(crash, 'browser');
+        expect(crash.files['bugsplat-replay-0.rrweb.ndjson']?.size).toBe(
+            Buffer.byteLength(crashedSegment),
+        );
+    }, 90_000);
+
+    it('replay: attachToNativeCrashes false leaves the upload to Crashpad', async () => {
+        launch('renderer-crash', { extraEnv: { BUGSPLAT_E2E_NATIVE_DIRECT: '1' } });
+        const crash = await crashpad.waitFor();
+        expect(fromCrashpad(crash)).toBe(true);
+        expect(Object.keys(crash.files)).toEqual(['upload_file_minidump']);
+        expectIdentity(crash.fields, true);
     });
 
     const expectRecordingAttached = (report: CapturedRequest) => {

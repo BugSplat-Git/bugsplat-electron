@@ -4,7 +4,13 @@ import { detectCapabilities } from './capabilities';
 import { BugSplatElectron } from './client';
 import { IdentityStore } from './identity-store';
 import { NativeExtrasSync, startNative } from './native';
-import { resolveOptions, type BugSplatElectronOptions, type ResolvedOptions } from './options';
+import { join } from 'node:path';
+import {
+    resolveOptions,
+    usesSdkNativeUpload,
+    type BugSplatElectronOptions,
+    type ResolvedOptions,
+} from './options';
 import { installProcessErrorHandlers } from './signals/process-errors';
 import { defaultSteps } from './steps';
 import { createFetch } from './transport';
@@ -105,6 +111,11 @@ export function init(options: BugSplatElectronOptions): BugSplatElectron {
         if (resolved.native === false || !resolved.database) {
             return;
         }
+        const sdkUpload = usesSdkNativeUpload(resolved);
+        if (sdkUpload) {
+            // A database Crashpad never uploads from, so the SDK can send every dump in it.
+            app.setPath('crashDumps', join(app.getPath('crashDumps'), 'bugsplat-replay'));
+        }
         const started = startNative(
             crashReporter,
             {
@@ -112,7 +123,7 @@ export function init(options: BugSplatElectronOptions): BugSplatElectron {
                 application: resolved.application,
                 version: resolved.version,
                 sdkVersion: SDK_VERSION,
-                native: resolved.native,
+                native: sdkUpload ? { ...resolved.native, uploadToServer: false } : resolved.native,
             },
             logger,
         );

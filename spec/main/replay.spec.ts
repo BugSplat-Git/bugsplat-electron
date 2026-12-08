@@ -171,6 +171,7 @@ describe('resolveReplay', () => {
             recordCanvas: false,
             inlineImages: true,
             collectFonts: true,
+            attachToNativeCrashes: true,
         });
     });
 

@@ -85,7 +85,8 @@ export async function runScenario(name: ScenarioName, ctx: ScenarioContext): Pro
             }
         }
         case 'main-crash':
-            setTimeout(() => process.crash(), 10);
+            // Late enough for the session recording to have its first snapshot on disk.
+            setTimeout(() => process.crash(), 500);
             return 'crashing the main process natively';
         case 'utility-crash': {
             const child = utilityProcess.fork(path.join(ctx.distDir, 'utility-crasher.js'), [], {

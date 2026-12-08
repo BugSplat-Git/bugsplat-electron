@@ -12,7 +12,13 @@ import {
     postPendingHang,
 } from './signals/main-unresponsive';
 import { installUnresponsive } from './signals/unresponsive';
+import { app } from 'electron';
+import { join } from 'node:path';
+import { NATIVE_UPLOAD_LIMITS, NativeUploader } from './native-upload';
+import { buildSubmitUrl } from './native';
+import { usesSdkNativeUpload } from './options';
 import { installReplay, replayPreloadPath } from './replay';
+import { createFetch } from './transport';
 
 /** Setup steps run by `init()` after the native reporter and main-process handlers. */
 export function defaultSteps(): InitStep[] {
@@ -85,6 +91,31 @@ export function defaultSteps(): InitStep[] {
                         id: 'bugsplat-replay',
                     });
                 }
+                if (!client.nativeStarted || !usesSdkNativeUpload(options) || !options.native) {
+                    return;
+                }
+                const replay = client.replay;
+                const uploader = new NativeUploader({
+                    databasePath: app.getPath('crashDumps'),
+                    statePath: join(app.getPath('userData'), 'bugsplat', 'native-uploads.json'),
+                    submitUrl: options.native.submitURL || buildSubmitUrl(options.database),
+                    compress: options.native.compress,
+                    fetch: createFetch(options.transport),
+                    logger,
+                    currentReplay: () => replay.attachments(),
+                    previousReplayDirectory: replay.previousDirectory,
+                });
+                client.nativeUploader = uploader;
+                void app
+                    .whenReady()
+                    .then(() => {
+                        uploader.watch();
+                        setTimeout(
+                            () => void uploader.uploadEarlierDumps().catch(() => undefined),
+                            NATIVE_UPLOAD_LIMITS.startupDelayMs,
+                        ).unref?.();
+                    })
+                    .catch(() => undefined);
             },
         },
 

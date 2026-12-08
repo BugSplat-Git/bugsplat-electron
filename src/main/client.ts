@@ -12,6 +12,7 @@ import type { Capabilities } from './capabilities';
 import type { IdentityStore } from './identity-store';
 import type { FetchLike, PendingReport, ResolvedOptions } from './options';
 import { mergeReportOptions, runBeforePost } from './report';
+import type { NativeUploader } from './native-upload';
 import type { ReplayController } from './replay';
 import { injectFetch, readFileAttachments } from './transport';
 
@@ -68,6 +69,8 @@ export class BugSplatElectron extends BugSplat {
     nativeStarted = false;
     /** @internal Set by `init()` when `replay` is on. */
     replay: ReplayController | null = null;
+    /** @internal Set by `init()` when the SDK uploads native crash dumps itself. */
+    nativeUploader: NativeUploader | null = null;
     private additionalFilePaths: string[];
     private readonly deps: ClientDeps;
 
@@ -141,7 +144,7 @@ export class BugSplatElectron extends BugSplat {
         this.additionalFilePaths = [...paths];
     }
 
-    /** Stop recording the replay, e.g. on screens with account or payment details. */
+    /** Stop recording replay, e.g. on screens with account or payment details. */
     pauseReplay(): void {
         this.replay?.pause();
     }
