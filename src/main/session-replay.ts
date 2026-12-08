@@ -16,6 +16,7 @@ import {
     type ReplayReadyResponse,
     type ReplayRecordConfig,
 } from '../shared/protocol';
+import { sessionNowMs, sessionStartMs } from './clock';
 import type { ResolvedSessionReplayOptions } from './options';
 import { SegmentWriter } from './replay-segments';
 
@@ -71,6 +72,7 @@ export class SessionReplay {
             rrwebVersion: RRWEB_VERSION,
             checkoutEveryMs: options.checkoutEveryMs,
             maxSegmentBytes: options.maxSegmentBytes,
+            sessionStartMs: sessionStartMs(),
             logger: deps.logger,
         });
         const { maxSegmentBytes: _cap, attachToNativeCrashes: _native, ...config } = options;
@@ -165,7 +167,11 @@ export class SessionReplay {
             if (!alive(this.active) || focused === contents) {
                 this.activate(contents, false);
             }
-            return { config: this.config, record: !this.paused && this.active === contents };
+            return {
+                config: this.config,
+                record: !this.paused && this.active === contents,
+                clockMs: sessionNowMs(),
+            };
         } catch (error) {
             this.deps.logger.error('session replay: ready handler failed', error);
             return null;

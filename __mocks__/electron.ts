@@ -86,6 +86,10 @@ export const net = {
     fetch: vi.fn(),
 };
 
+export const powerMonitor = new EventEmitter();
+
+export const autoUpdater = new EventEmitter();
+
 export const utilityProcess = {
     fork: vi.fn(),
 };
@@ -105,6 +109,8 @@ export default {
     webContents,
     BrowserWindow,
     net,
+    powerMonitor,
+    autoUpdater,
     utilityProcess,
     protocol,
 };

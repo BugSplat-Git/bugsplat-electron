@@ -13,6 +13,7 @@ import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { Session, type Debugger } from 'node:inspector';
 import { dirname } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
+import { readBreadcrumbDirectory } from '../breadcrumb-journal';
 import { readReplayDirectory } from '../replay-segments';
 import { mergeReportOptions } from '../report';
 import {
@@ -134,7 +135,12 @@ async function postFromWorker(report: MainHangReport): Promise<void> {
             ...mainHangAttributes(report, 'watchdog'),
         },
         undefined,
-        config.replayDirectory ? await readReplayDirectory(config.replayDirectory) : [],
+        [
+            ...(config.replayDirectory ? await readReplayDirectory(config.replayDirectory) : []),
+            ...(config.breadcrumbsDirectory
+                ? await readBreadcrumbDirectory(config.breadcrumbsDirectory)
+                : []),
+        ],
     );
     const result = await client.post(toMainHangError(report), options);
     if (result.error) {

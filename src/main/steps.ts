@@ -16,7 +16,9 @@ import { app } from 'electron';
 import { join } from 'node:path';
 import { NATIVE_UPLOAD_LIMITS, NativeUploader } from './native-upload';
 import { buildSubmitUrl } from './native';
-import { usesSdkNativeUpload } from './options';
+import { breadcrumbsOnNativeCrashes, replayOnNativeCrashes, usesSdkNativeUpload } from './options';
+import { breadcrumbRecorder } from './breadcrumbs';
+import { installBreadcrumbSources } from './signals/breadcrumb-sources';
 import { installSessionReplay, replayPreloadPath } from './session-replay';
 import { createFetch } from './transport';
 
@@ -72,6 +74,33 @@ export function defaultSteps(): InitStep[] {
         },
 
         {
+            name: 'breadcrumbs',
+            run: ({ client, options, logger }) => {
+                const recorder = breadcrumbRecorder();
+                const root = join(app.getPath('userData'), 'bugsplat');
+                recorder.configure(options.breadcrumbs, {
+                    sdkVersion: client.sdkVersion,
+                    logger,
+                    directories: client.enabled
+                        ? {
+                              directory: join(root, 'breadcrumbs'),
+                              previousDirectory: join(root, 'breadcrumbs-previous'),
+                          }
+                        : undefined,
+                });
+                client.breadcrumbs = recorder;
+                if (options.breadcrumbs) {
+                    recorder.stopSources = installBreadcrumbSources(
+                        client,
+                        recorder,
+                        options.breadcrumbs,
+                        logger,
+                    );
+                }
+            },
+        },
+
+        {
             name: 'session replay',
             run: ({ client, options, logger }) => {
                 if (!options.sessionReplay || !client.enabled) {
@@ -95,10 +124,17 @@ export function defaultSteps(): InitStep[] {
                         id: 'bugsplat-replay',
                     });
                 }
+            },
+        },
+
+        {
+            name: 'native crash upload',
+            run: ({ client, options, logger }) => {
                 if (!client.nativeStarted || !usesSdkNativeUpload(options) || !options.native) {
                     return;
                 }
-                const replay = client.sessionReplay;
+                const replay = replayOnNativeCrashes(options) ? client.sessionReplay : null;
+                const breadcrumbs = breadcrumbsOnNativeCrashes(options) ? client.breadcrumbs : null;
                 const uploader = new NativeUploader({
                     databasePath: app.getPath('crashDumps'),
                     statePath: join(app.getPath('userData'), 'bugsplat', 'native-uploads.json'),
@@ -106,10 +142,15 @@ export function defaultSteps(): InitStep[] {
                     compress: options.native.compress,
                     fetch: createFetch(options.transport),
                     logger,
-                    currentReplay: () => replay.attachments(),
-                    previousReplayDirectory: replay.previousDirectory,
+                    currentAttachments: async () => [
+                        ...(replay ? await replay.attachments() : []),
+                        ...(breadcrumbs?.attachments() ?? []),
+                    ],
+                    previousReplayDirectory: replay?.previousDirectory ?? null,
+                    previousBreadcrumbsDirectory: breadcrumbs?.previousDirectory ?? null,
                 });
                 client.nativeUploader = uploader;
+                client.dumpsCarryBreadcrumbs = !!breadcrumbs;
                 void app
                     .whenReady()
                     .then(() => {

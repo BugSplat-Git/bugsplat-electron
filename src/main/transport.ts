@@ -15,6 +15,13 @@ import type { FetchLike, TransportOption } from './options';
  */
 export const NET_TRANSPORT_PARTITION = 'bugsplat-transport';
 
+let creatingTransportSession = false;
+
+/** `true` while `session-created` fires for the SDK's own transport session. */
+export function isCreatingTransportSession(): boolean {
+    return creatingTransportSession;
+}
+
 /** Resolve the `transport` option to a fetch implementation. */
 export function createFetch(transport: TransportOption): FetchLike {
     if (typeof transport === 'function') {
@@ -29,7 +36,14 @@ export function createFetch(transport: TransportOption): FetchLike {
         if (!app.isReady()) {
             return nodeFetch(input, init);
         }
-        transportSession ??= session.fromPartition(NET_TRANSPORT_PARTITION, { cache: false });
+        if (!transportSession) {
+            creatingTransportSession = true;
+            try {
+                transportSession = session.fromPartition(NET_TRANSPORT_PARTITION, { cache: false });
+            } finally {
+                creatingTransportSession = false;
+            }
+        }
         const request = (input instanceof URL ? input.href : input) as Parameters<
             typeof net.fetch
         >[0];

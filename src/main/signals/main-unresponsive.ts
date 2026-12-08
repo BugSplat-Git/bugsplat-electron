@@ -7,6 +7,7 @@ import { Worker } from 'node:worker_threads';
 import watchdogSource from 'virtual:main-watchdog-worker';
 import type { Logger } from '../../shared/logger';
 import type { BugSplatElectron } from '../client';
+import { readBreadcrumbDirectory } from '../breadcrumb-journal';
 import { readReplayDirectory } from '../replay-segments';
 import {
     DEFAULT_HANG_SETTINGS,
@@ -84,6 +85,19 @@ async function previousRunReplay(
     });
 }
 
+/** At the next launch, the breadcrumbs the hung run left, up to when the pending file was written. */
+async function previousRunBreadcrumbs(
+    client: BugSplatElectron,
+    claim: string,
+): Promise<BugSplatAttachment[]> {
+    const previous = client.breadcrumbs?.previousDirectory;
+    const written = previous ? (await fs.stat(claim).catch(() => null))?.mtimeMs : undefined;
+    if (!previous || written === undefined) {
+        return [];
+    }
+    return readBreadcrumbDirectory(previous, { until: written + 1000 });
+}
+
 /**
  * Post the hang report(s) the watchdog left on disk through the client (so `beforePost` and the
  * transport apply), under the database, application, version and identity of the session that
@@ -131,6 +145,10 @@ export async function postPendingHang(
             const { report, session } = pending;
             const replay =
                 postedFrom === 'next-launch' ? await previousRunReplay(client, claim) : undefined;
+            const breadcrumbs =
+                postedFrom === 'next-launch'
+                    ? await previousRunBreadcrumbs(client, claim)
+                    : undefined;
             await client.report({
                 kind: 'crash',
                 origin: 'main.unresponsive',
@@ -145,6 +163,7 @@ export async function postPendingHang(
                     version: session.version,
                 },
                 replay,
+                breadcrumbs,
             });
             posted += 1;
         } catch (error) {
@@ -237,6 +256,7 @@ export function installMainUnresponsive(
         workerMayPost: !resolved.beforePost && resolved.transport === 'node',
         pendingPath: deps.pendingPath,
         replayDirectory: client.sessionReplay?.directory,
+        breadcrumbsDirectory: client.breadcrumbs?.directory,
     };
 
     let worker: WatchdogWorker;

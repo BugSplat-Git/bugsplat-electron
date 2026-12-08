@@ -1,0 +1,269 @@
+/**
+ * Breadcrumbs on disk. No Electron imports: the main-process hang watchdog worker bundles this
+ * file to attach the breadcrumbs while main is stuck.
+ */
+import type { BugSplatAttachment } from 'bugsplat';
+import { promises as fs } from 'node:fs';
+import { join } from 'node:path';
+import { BREADCRUMB_LIMITS, type FittedBreadcrumb } from '../shared/breadcrumbs';
+import type { Logger } from '../shared/logger';
+
+export const BREADCRUMBS_FILE = 'bugsplat-breadcrumbs.ndjson';
+export const JOURNAL_FILES = ['breadcrumbs-0.ndjson', 'breadcrumbs-1.ndjson'] as const;
+
+const JOURNAL_FORMAT = 'bugsplat-breadcrumbs-journal';
+
+export interface BreadcrumbEntry extends FittedBreadcrumb {
+    kind: 'breadcrumb' | 'log';
+    /** Entry number within its kind, from 1. A repeat rewrites the entry with the same number. */
+    seq: number;
+    timeMs: number;
+    lastTimeMs: number;
+    repeat: number;
+}
+
+export interface BreadcrumbSession {
+    sdkVersion: string;
+    sessionStartMs: number;
+}
+
+interface JournalHeader extends BreadcrumbSession {
+    kind: 'header';
+    format: typeof JOURNAL_FORMAT;
+    version: 1;
+    generation: number;
+}
+
+/** Keep the newest entries of each kind within the caps, ordered for a reader. */
+export function capAndOrder(entries: Iterable<BreadcrumbEntry>): BreadcrumbEntry[] {
+    const byKind = { breadcrumb: [] as BreadcrumbEntry[], log: [] as BreadcrumbEntry[] };
+    for (const entry of entries) {
+        byKind[entry.kind].push(entry);
+    }
+    const newest = (list: BreadcrumbEntry[], cap: number) =>
+        list.sort((a, b) => a.seq - b.seq).slice(-cap);
+    return [
+        ...newest(byKind.breadcrumb, BREADCRUMB_LIMITS.breadcrumbs),
+        ...newest(byKind.log, BREADCRUMB_LIMITS.logLines),
+    ].sort(
+        (a, b) =>
+            a.timeMs - b.timeMs ||
+            (a.kind === b.kind ? 0 : a.kind === 'breadcrumb' ? -1 : 1) ||
+            a.seq - b.seq,
+    );
+}
+
+/** The file a report carries: a header line, then one entry per line. */
+export function formatBreadcrumbs(
+    session: BreadcrumbSession,
+    entries: readonly BreadcrumbEntry[],
+): string {
+    const header = {
+        kind: 'header',
+        format: 'bugsplat-breadcrumbs',
+        version: 1,
+        sdk: 'electron',
+        sdkVersion: session.sdkVersion,
+        sessionStartMs: session.sessionStartMs,
+    };
+    const lines = [JSON.stringify(header)];
+    for (const entry of entries) {
+        lines.push(
+            JSON.stringify({
+                kind: entry.kind,
+                timeMs: entry.timeMs,
+                lastTimeMs: entry.lastTimeMs,
+                repeat: entry.repeat,
+                level: entry.level,
+                category: entry.category,
+                message: entry.message,
+                ...(entry.data ? { data: entry.data } : {}),
+                ...(entry.truncated ? { truncated: true } : {}),
+            }),
+        );
+    }
+    return `${lines.join('\n')}\n`;
+}
+
+export function breadcrumbsAttachment(
+    session: BreadcrumbSession,
+    entries: readonly BreadcrumbEntry[],
+): BugSplatAttachment[] {
+    if (!entries.length) {
+        return [];
+    }
+    return [
+        {
+            filename: BREADCRUMBS_FILE,
+            data: new TextEncoder().encode(formatBreadcrumbs(session, entries)),
+        },
+    ];
+}
+
+export interface BreadcrumbJournalOptions {
+    directory: string;
+    session: BreadcrumbSession;
+    logger: Logger;
+    /** Everything kept in memory, written at the top of each new journal file. */
+    snapshot: () => BreadcrumbEntry[];
+    /** Lines per file before the other file is started with a snapshot. */
+    maxLines?: number;
+}
+
+/**
+ * Two alternating journal files. Each entry (and each update of a repeated entry) is appended
+ * as one line, in batches, off the main thread's critical path. When the current file is
+ * full, the other file is started with a snapshot of everything kept in memory, so the newest
+ * file alone holds the whole list and the older one covers a crash in the middle of a rotation.
+ */
+export class BreadcrumbJournal {
+    private slot: 0 | 1 = 0;
+    private generation = 0;
+    private lines = 0;
+    private pending: string[] = [];
+    private scheduled = false;
+    private chain: Promise<void> = Promise.resolve();
+    private readonly maxLines: number;
+
+    constructor(private readonly options: BreadcrumbJournalOptions) {
+        this.maxLines =
+            options.maxLines ?? 4 * (BREADCRUMB_LIMITS.breadcrumbs + BREADCRUMB_LIMITS.logLines);
+    }
+
+    get directory(): string {
+        return this.options.directory;
+    }
+
+    start(): void {
+        this.rotate();
+    }
+
+    write(entry: BreadcrumbEntry): void {
+        this.pending.push(`${JSON.stringify(entry)}\n`);
+        if (!this.scheduled) {
+            this.scheduled = true;
+            setImmediate(() => this.drain());
+        }
+    }
+
+    /** Resolves once everything written so far is on disk. */
+    flush(): Promise<void> {
+        this.drain();
+        return this.chain;
+    }
+
+    private drain(): void {
+        this.scheduled = false;
+        if (!this.pending.length) {
+            return;
+        }
+        if (this.lines + this.pending.length > this.maxLines) {
+            this.rotate();
+            return;
+        }
+        const text = this.pending.join('');
+        this.lines += this.pending.length;
+        this.pending = [];
+        const path = join(this.options.directory, JOURNAL_FILES[this.slot]);
+        this.enqueue(() => fs.appendFile(path, text));
+    }
+
+    private rotate(): void {
+        this.pending = [];
+        if (this.generation > 0) {
+            this.slot = this.slot === 0 ? 1 : 0;
+        }
+        const header: JournalHeader = {
+            kind: 'header',
+            format: JOURNAL_FORMAT,
+            version: 1,
+            generation: this.generation,
+            ...this.options.session,
+        };
+        this.generation += 1;
+        const entries = this.options.snapshot();
+        this.lines = entries.length;
+        const text = [header, ...entries].map((line) => `${JSON.stringify(line)}\n`).join('');
+        const path = join(this.options.directory, JOURNAL_FILES[this.slot]);
+        this.enqueue(async () => {
+            await fs.mkdir(this.options.directory, { recursive: true });
+            await fs.writeFile(path, text);
+        });
+    }
+
+    private enqueue(task: () => Promise<void>): void {
+        this.chain = this.chain
+            .then(task)
+            .catch((error: unknown) =>
+                this.options.logger.warn('breadcrumbs: cannot write to disk', error),
+            );
+    }
+}
+
+function parseLine(line: string): unknown {
+    try {
+        return JSON.parse(line);
+    } catch {
+        return null;
+    }
+}
+
+function isEntry(value: unknown): value is BreadcrumbEntry {
+    const entry = value as Partial<BreadcrumbEntry> | null;
+    return (
+        !!entry &&
+        (entry.kind === 'breadcrumb' || entry.kind === 'log') &&
+        typeof entry.seq === 'number' &&
+        typeof entry.timeMs === 'number' &&
+        typeof entry.lastTimeMs === 'number' &&
+        typeof entry.repeat === 'number' &&
+        typeof entry.message === 'string' &&
+        typeof entry.category === 'string' &&
+        typeof entry.level === 'string'
+    );
+}
+
+export interface ReadBreadcrumbsOptions {
+    /** Only entries that started by this time (Unix ms), and nothing from a session that started after it. */
+    until?: number;
+}
+
+/** Read a journal directory back into the file a report carries. Never throws; `[]` when empty. */
+export async function readBreadcrumbDirectory(
+    directory: string,
+    options: ReadBreadcrumbsOptions = {},
+): Promise<BugSplatAttachment[]> {
+    const files: Array<{ header: JournalHeader; lines: string[] }> = [];
+    for (const name of JOURNAL_FILES) {
+        const text = await fs.readFile(join(directory, name), 'utf8').catch(() => '');
+        const lines = text.split('\n');
+        const header = parseLine(lines[0]) as JournalHeader | null;
+        if (header?.format === JOURNAL_FORMAT && header.version === 1) {
+            files.push({ header, lines: lines.slice(1) });
+        }
+    }
+    if (!files.length) {
+        return [];
+    }
+    files.sort((a, b) => a.header.generation - b.header.generation);
+    const session = files[files.length - 1].header;
+    if (files.some((file) => file.header.sessionStartMs !== session.sessionStartMs)) {
+        files.splice(0, files.length - 1);
+    }
+    if (options.until !== undefined && session.sessionStartMs > options.until) {
+        return [];
+    }
+    const merged = new Map<string, BreadcrumbEntry>();
+    for (const file of files) {
+        for (const line of file.lines) {
+            const entry = parseLine(line);
+            if (isEntry(entry) && (options.until === undefined || entry.timeMs <= options.until)) {
+                merged.set(`${entry.kind}:${entry.seq}`, entry);
+            }
+        }
+    }
+    return breadcrumbsAttachment(
+        { sdkVersion: session.sdkVersion, sessionStartMs: session.sessionStartMs },
+        capAndOrder(merged.values()),
+    );
+}
