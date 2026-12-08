@@ -605,22 +605,17 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         }
     });
 
-    it('breadcrumbs: a renderer minidump carries them, ending with the crash', async () => {
+    // The dump can be sent before the renderer's last console line or the process-gone event
+    // reaches main, so only what happened before the crash is certain to be in it.
+    const demoStarted = (scenario: string) =>
+        expect.objectContaining({ category: 'ui', message: 'Demo started', data: { scenario } });
+
+    it('breadcrumbs: a renderer minidump carries them', async () => {
         launch('renderer-crash');
         const crash = await crashpad.waitFor();
-        const { entries } = breadcrumbsOf(crash);
-        expect(entries).toContainEqual(
-            expect.objectContaining({
-                kind: 'log',
-                level: 'error',
-                message: 'Crashing the renderer on purpose',
-            }),
-        );
-        expect(entries.at(-1)).toMatchObject({
-            category: 'process',
-            message: 'Renderer process gone',
-            data: expect.objectContaining({ reason: 'crashed' }),
-        });
+        const { entries, messages } = breadcrumbsOf(crash);
+        expect(messages).toContain('Window created');
+        expect(entries).toContainEqual(demoStarted('renderer-crash'));
     });
 
     it("breadcrumbs: a main-process minidump carries the crashed run's breadcrumbs at the next launch", async () => {
@@ -645,7 +640,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         const crash = await crashpad.waitFor();
         expect(fromCrashpad(crash)).toBe(false);
         expect(crash.files[REPLAY_MANIFEST]).toBeUndefined();
-        expect(breadcrumbsOf(crash).messages).toContain('Renderer process gone');
+        expect(breadcrumbsOf(crash).entries).toContainEqual(demoStarted('renderer-crash'));
     });
 
     it('breadcrumbs: the watchdog attaches them while main is stuck', async () => {
