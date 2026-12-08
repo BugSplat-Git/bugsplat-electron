@@ -12,18 +12,6 @@ import {
 } from '../../src/main/signals/breadcrumb-sources';
 import { createTestClient } from '../helpers/client';
 
-class FakeWebRequest {
-    listeners: Record<string, ((details: unknown) => void) | null> = {};
-    onCompleted(...args: unknown[]) {
-        this.listeners.onCompleted = (typeof args[0] === 'function' ? args[0] : args[1]) as never;
-    }
-    onErrorOccurred(...args: unknown[]) {
-        this.listeners.onErrorOccurred = (
-            typeof args[0] === 'function' ? args[0] : args[1]
-        ) as never;
-    }
-}
-
 function setup(
     options: BreadcrumbsOptions = {},
     ready = false,
@@ -41,7 +29,9 @@ function setup(
     before(app);
     const powerMonitor = new EventEmitter();
     const autoUpdater = new EventEmitter();
-    const defaultSession = { webRequest: new FakeWebRequest() };
+    const net = {
+        fetch: vi.fn(async (url: string) => ({ status: url.includes('missing') ? 404 : 200 })),
+    };
     const fakeConsole = {
         warn: vi.fn(),
         error: vi.fn(),
@@ -55,7 +45,7 @@ function setup(
         windows: () => [],
         powerMonitor: () => powerMonitor,
         autoUpdater: () => autoUpdater,
-        defaultSession: () => defaultSession as never,
+        net: () => net,
         tracker: { app: app as never, existing: () => [] },
         console: fakeConsole as never,
     };
@@ -73,7 +63,7 @@ function setup(
         app,
         powerMonitor,
         autoUpdater,
-        defaultSession,
+        net,
         fakeConsole,
         consoleSpies,
         dispose,
@@ -251,33 +241,20 @@ describe('automatic breadcrumbs', () => {
         expect(client).toBeDefined();
     });
 
-    it('records failed requests and error responses without the query string', async () => {
-        const { defaultSession, entries, settle } = setup();
-        await settle();
-        const completed = defaultSession.webRequest.listeners.onCompleted!;
-        const failed = defaultSession.webRequest.listeners.onErrorOccurred!;
-        completed({ url: 'https://api.test/orders?id=1', method: 'GET', statusCode: 200 });
-        completed({
-            url: 'https://api.test/orders?id=1',
-            method: 'POST',
-            statusCode: 503,
-            resourceType: 'xhr',
-        });
-        completed({ url: 'devtools://devtools/x', method: 'GET', statusCode: 404 });
-        failed({ url: 'https://api.test/a', method: 'GET', error: 'net::ERR_ABORTED' });
-        failed({
-            url: 'https://api.test/b#x',
-            method: 'GET',
-            error: 'net::ERR_CONNECTION_REFUSED',
-        });
-        expect(entries().map((e) => [e.level, e.message, e.data])).toEqual([
-            ['error', 'Request failed: POST https://api.test/orders', { status: 503, type: 'xhr' }],
+    it("records the main process's failed net requests, and stops when disposed", async () => {
+        const { net, entries, dispose } = setup();
+        await net.fetch('https://api.test/orders?id=1');
+        await net.fetch('https://api.test/missing?id=1');
+        expect(entries().map((e) => [e.category, e.level, e.message, e.data])).toEqual([
             [
-                'error',
-                'Request failed: GET https://api.test/b',
-                { error: 'net::ERR_CONNECTION_REFUSED' },
+                'network',
+                'warning',
+                'Request failed: GET https://api.test/missing',
+                { status: 404, api: 'net.fetch' },
             ],
         ]);
+        dispose();
+        expect(vi.isMockFunction(net.fetch)).toBe(true);
     });
 
     it('adds a breadcrumb for each error report the SDK sends', async () => {
@@ -290,7 +267,7 @@ describe('automatic breadcrumbs', () => {
     });
 
     it('installs only the sources that are on', async () => {
-        const { app, powerMonitor, defaultSession, fakeConsole, client, entries, settle } = setup({
+        const { app, powerMonitor, net, fakeConsole, client, entries, settle } = setup({
             automatic: {
                 window: false,
                 lifecycle: false,
@@ -304,7 +281,7 @@ describe('automatic breadcrumbs', () => {
         powerMonitor.emit('suspend');
         (fakeConsole as unknown as Console).error('x');
         await client.post(new Error('y'));
-        expect(defaultSession.webRequest.listeners.onCompleted).toBeUndefined();
+        expect(vi.isMockFunction(net.fetch)).toBe(true);
         expect(entries()).toEqual([]);
     });
 });

@@ -51,6 +51,8 @@ export interface BridgeConfig {
     version: string;
     sdkVersion: string;
     capture: CaptureConfig;
+    /** Absent from older main bundles. */
+    breadcrumbs?: { network: boolean };
 }
 
 export interface HelloRequest {

@@ -228,9 +228,7 @@ export class BugSplatElectron extends BugSplat {
             const replay =
                 input.replay ??
                 (input.kind === 'crash' && this.replay ? await this.replay.attachments() : []);
-            const breadcrumbs =
-                input.breadcrumbs ??
-                (input.kind === 'crash' && this.breadcrumbs ? this.breadcrumbs.attachments() : []);
+            const breadcrumbs = input.breadcrumbs ?? this.breadcrumbs?.attachments() ?? [];
             const contextAttributes: Record<string, string> = {
                 'bugsplat.origin': input.origin,
                 'bugsplat.processType': 'browser',

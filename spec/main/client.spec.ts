@@ -143,7 +143,7 @@ describe('BugSplatElectron', () => {
         );
     });
 
-    it('attaches the breadcrumbs to error reports, not to feedback', async () => {
+    it('attaches the breadcrumbs to error reports and feedback', async () => {
         const { client, lastBody } = createTestClient();
         client.breadcrumbs = new BreadcrumbRecorder();
         client.addBreadcrumb('Opened settings', { category: 'ui', data: { tab: 'privacy' } });
@@ -165,7 +165,9 @@ describe('BugSplatElectron', () => {
             data: { tab: 'privacy' },
         });
         await client.postFeedback('Title');
-        expect(lastBody().get(BREADCRUMBS_FILE)).toBeNull();
+        expect(await (lastBody().get(BREADCRUMBS_FILE) as Blob).text()).toContain(
+            'Opened settings',
+        );
         await client.report({
             kind: 'crash',
             origin: 'main.unresponsive',

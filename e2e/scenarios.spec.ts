@@ -598,6 +598,15 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
                 message: expect.stringContaining('Settings not found'),
             }),
         );
+        expect(entries).toContainEqual(
+            expect.objectContaining({
+                kind: 'breadcrumb',
+                category: 'network',
+                level: 'warning',
+                message: 'Request failed: GET app://bundle/settings.json',
+                data: { status: 404, api: 'fetch' },
+            }),
+        );
         const manifest = JSON.parse(report.files[REPLAY_MANIFEST]?.text ?? '{}');
         expect(manifest.sessionStartMs).toBe(header.sessionStartMs);
         for (const entry of entries) {

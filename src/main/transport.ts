@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
 import { basename } from 'node:path';
 import type { Logger } from '../shared/logger';
 import { LIMITS } from '../shared/protocol';
+import { sdkRequest } from './net-breadcrumbs';
 import type { FetchLike, TransportOption } from './options';
 
 /**
@@ -14,13 +15,6 @@ import type { FetchLike, TransportOption } from './options';
  * certificate settings still come from the system, as they do for the default session.
  */
 export const NET_TRANSPORT_PARTITION = 'bugsplat-transport';
-
-let creatingTransportSession = false;
-
-/** `true` while `session-created` fires for the SDK's own transport session. */
-export function isCreatingTransportSession(): boolean {
-    return creatingTransportSession;
-}
 
 /** Resolve the `transport` option to a fetch implementation. */
 export function createFetch(transport: TransportOption): FetchLike {
@@ -36,14 +30,7 @@ export function createFetch(transport: TransportOption): FetchLike {
         if (!app.isReady()) {
             return nodeFetch(input, init);
         }
-        if (!transportSession) {
-            creatingTransportSession = true;
-            try {
-                transportSession = session.fromPartition(NET_TRANSPORT_PARTITION, { cache: false });
-            } finally {
-                creatingTransportSession = false;
-            }
-        }
+        transportSession ??= session.fromPartition(NET_TRANSPORT_PARTITION, { cache: false });
         const request = (input instanceof URL ? input.href : input) as Parameters<
             typeof net.fetch
         >[0];
@@ -51,7 +38,7 @@ export function createFetch(transport: TransportOption): FetchLike {
         if (typeof transportSession.fetch === 'function') {
             return transportSession.fetch(request, options);
         }
-        return net.fetch(request, options);
+        return sdkRequest(() => net.fetch(request, options));
     };
 }
 

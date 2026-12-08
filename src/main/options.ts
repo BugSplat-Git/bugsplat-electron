@@ -178,7 +178,7 @@ export interface AutomaticBreadcrumbs {
     process?: boolean;
     /** Suspend, resume, screen lock and unlock, and quit. */
     lifecycle?: boolean;
-    /** Failed requests and responses with status 400 or above, without the query string. */
+    /** Failed `net.fetch()` and `net.request()` calls in main, and `fetch()` and `XMLHttpRequest` in renderers that call the renderer `init()`. */
     network?: boolean;
     /** Events from Electron's `autoUpdater`. */
     update?: boolean;

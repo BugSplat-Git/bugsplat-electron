@@ -304,6 +304,9 @@ export function buildBridgeConfig(options: ResolvedOptions, sdkVersion: string):
             fallback: options.preload !== false && options.preload.fallbackCapture,
             includeUrl: options.renderer.includeUrl,
         },
+        breadcrumbs: {
+            network: options.breadcrumbs !== false && options.breadcrumbs.automatic.network,
+        },
     };
 }
 

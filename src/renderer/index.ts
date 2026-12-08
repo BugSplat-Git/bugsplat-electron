@@ -21,6 +21,7 @@ import {
 import { deserializeError, serializeError, toError } from '../shared/serialize-error';
 import { installCapture } from './capture';
 import { locateBridge } from './bridge-locator';
+import { installNetworkBreadcrumbs } from './network';
 
 export const SDK_VERSION: string = __SDK_VERSION__;
 
@@ -366,6 +367,15 @@ export function init(options: RendererInitOptions = {}): BugSplatRenderer {
         bridge?.claim?.();
     } catch (error) {
         logger.error('failed to install error capture', error);
+    }
+    if (client.mode !== 'http' && config?.breadcrumbs?.network) {
+        try {
+            installNetworkBreadcrumbs(scope as never, ({ message, level, data }) =>
+                client.addBreadcrumb(message, { category: 'network', level, data }),
+            );
+        } catch (error) {
+            logger.error('failed to install network breadcrumbs', error);
+        }
     }
     if (client.mode === 'http' && !client.database) {
         logger.warn(

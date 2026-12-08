@@ -282,7 +282,7 @@ init({
 
 ## Breadcrumbs
 
-Breadcrumbs are short notes about what happened before a report: a window opening, a request failing, a step your app marks. The SDK keeps the last 128 breadcrumbs and, separately, the last 256 console warnings and errors, so log lines never push breadcrumbs out. Every crash, error and hang report the SDK sends carries them as `bugsplat-breadcrumbs.ndjson`. They are on by default and work with or without replay. When both are on, breadcrumbs and recording share one clock, so they line up in time.
+Breadcrumbs are short notes about what happened before a report: a window opening, a request failing, a step your app marks. The SDK keeps the last 128 breadcrumbs and, separately, the last 256 console warnings and errors, so log lines never push breadcrumbs out. Every crash, error, hang and feedback report the SDK sends carries them as `bugsplat-breadcrumbs.ndjson`. They are on by default and work with or without replay. When both are on, breadcrumbs and recording share one clock, so they line up in time.
 
 Leave your own from the main process, before or after `init()`, or from a renderer:
 
@@ -308,12 +308,21 @@ The SDK also adds these, each with its own switch under `automatic`:
 | `window`     | `window`     | Windows created, closed, focused, blurred, full screen, unresponsive and responsive. |
 | `process`    | `process`    | Renderer and child processes that go away.                                           |
 | `lifecycle`  | `lifecycle`  | Suspend, resume, screen lock and unlock, and quit.                                   |
-| `network`    | `network`    | Failed requests and responses with status 400 or above. The query string is removed. |
+| `network`    | `network`    | Failed requests; see [Network breadcrumbs](#network-breadcrumbs).                    |
 | `update`     | `update`     | Events from Electron's `autoUpdater`.                                                |
 | `error`      | `error`      | Each error report the SDK sends.                                                     |
 | `console`    | log lines    | Console messages from renderers (`console`) and from the main process (`main`).      |
 
 Clicks, typing and page changes are not added as breadcrumbs: with replay on, the recording already shows them.
+
+<a id="network-breadcrumbs"></a>**Network breadcrumbs.** The SDK adds a breadcrumb for each request that fails: a response with status 400 or above, or a request that never gets a response. Aborted requests and successful ones are not recorded. Each breadcrumb keeps the method, the URL without credentials, query string or fragment, the status or the error message, and the API that made the request. Headers and bodies are never read.
+
+We cover these requests:
+
+- In the main process, `net.fetch()` and `net.request()`. The SDK wraps both when `init()` runs, and your code gets back exactly what Electron returns. The SDK's own report uploads are not recorded.
+- In a renderer, `fetch()` and `XMLHttpRequest` from pages that call `init()` from `@bugsplat/electron/renderer`. The wrappers are installed by that `init()`, so requests made before it are not recorded.
+
+Requests from pages that don't load the renderer entry are not covered, nor are resource loads (images, scripts, stylesheets), Node's `http`, `https` and global `fetch` in the main process, or `session.fetch()`. A page that fails to load still shows up under `navigation`.
 
 ```ts
 init({

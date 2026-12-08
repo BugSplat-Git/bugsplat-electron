@@ -1,12 +1,4 @@
-import {
-    app,
-    autoUpdater,
-    BrowserWindow,
-    powerMonitor,
-    session,
-    type Session,
-    type WebContents,
-} from 'electron';
+import { app, autoUpdater, BrowserWindow, net, powerMonitor, type WebContents } from 'electron';
 import type { EventEmitter } from 'node:events';
 import { format } from 'node:util';
 import {
@@ -19,8 +11,7 @@ import { LOG_PREFIX, type Logger } from '../../shared/logger';
 import type { BreadcrumbRecorder } from '../breadcrumbs';
 import type { BugSplatElectron } from '../client';
 import type { ResolvedBreadcrumbOptions } from '../options';
-import { isCreatingTransportSession } from '../transport';
-import { chainWebRequest } from '../web-request-chain';
+import { wrapNet } from '../net-breadcrumbs';
 import {
     defaultTrackerDeps,
     trackWebContents,
@@ -36,7 +27,7 @@ export interface BreadcrumbSourceDeps {
     windows: () => BrowserWindow[];
     powerMonitor: () => Emitter | null;
     autoUpdater: () => (Emitter & Pick<EventEmitter, 'listenerCount'>) | null;
-    defaultSession: () => Session;
+    net: () => Parameters<typeof wrapNet>[0] | null;
     tracker: WebContentsTrackerDeps;
     console: Console;
 }
@@ -56,7 +47,7 @@ export const defaultBreadcrumbSourceDeps = (): BreadcrumbSourceDeps => ({
     autoUpdater: () =>
         safe(() => autoUpdater as unknown as ReturnType<BreadcrumbSourceDeps['autoUpdater']>) ??
         null,
-    defaultSession: () => session.defaultSession,
+    net: () => net as unknown as Parameters<typeof wrapNet>[0],
     tracker: defaultTrackerDeps(),
     console,
 });
@@ -76,7 +67,6 @@ const MAIN_CONSOLE_METHODS = [
     ['warn', 'warning'],
     ['error', 'error'],
 ] as const;
-const IGNORED_SCHEMES = ['devtools:', 'chrome:', 'chrome-extension:', 'data:', 'blob:'];
 
 const isSdkLine = (text: unknown): boolean =>
     typeof text === 'string' && text.startsWith(LOG_PREFIX.slice(0, -1));
@@ -345,7 +335,6 @@ export function installBreadcrumbSources(
         }
     }
 
-    const ready = safe(() => deps.app.isReady()) === true;
     const onReady = (): void => {
         if (stopped) {
             return;
@@ -364,68 +353,15 @@ export function installBreadcrumbSources(
                 );
             }
         }
-        if (automatic.network && !ready) {
-            const defaultSession = safe(deps.defaultSession);
-            if (defaultSession) {
-                watchNetwork(defaultSession);
-            }
-        }
-    };
-
-    const watchedSessions = new WeakSet<Session>();
-    const watchNetwork = (target: Session): void => {
-        const webRequest = safe(() => target.webRequest);
-        if (!webRequest || watchedSessions.has(target)) {
-            return;
-        }
-        watchedSessions.add(target);
-        const ignored = (url: string): boolean =>
-            IGNORED_SCHEMES.some((scheme) => url.startsWith(scheme));
-        chainWebRequest(webRequest, 'onCompleted', (details) => {
-            const { url, method, statusCode, resourceType } = details as {
-                url: string;
-                method?: string;
-                statusCode?: number;
-                resourceType?: string;
-            };
-            if (typeof statusCode !== 'number' || statusCode < 400 || ignored(url)) {
-                return;
-            }
-            add(
-                `Request failed: ${method ?? 'GET'} ${urlWithoutQuery(url)}`,
-                'network',
-                statusCode >= 500 ? 'error' : 'warning',
-                { status: statusCode, ...(resourceType ? { type: resourceType } : {}) },
-            );
-        });
-        chainWebRequest(webRequest, 'onErrorOccurred', (details) => {
-            const { url, method, error, resourceType } = details as {
-                url: string;
-                method?: string;
-                error?: string;
-                resourceType?: string;
-            };
-            if (error === 'net::ERR_ABORTED' || ignored(url)) {
-                return;
-            }
-            add(`Request failed: ${method ?? 'GET'} ${urlWithoutQuery(url)}`, 'network', 'error', {
-                error: String(error ?? 'unknown'),
-                ...(resourceType ? { type: resourceType } : {}),
-            });
-        });
     };
 
     if (automatic.network) {
-        if (ready) {
-            logger.warn(
-                'network breadcrumbs are off for sessions created before init(); call init() before the app is ready',
+        const target = safe(deps.net);
+        if (target) {
+            disposers.push(
+                wrapNet(target, ({ message, level, data }) => add(message, 'network', level, data)),
             );
         }
-        listen(deps.app, 'session-created', ((created: Session) => {
-            if (!stopped && !isCreatingTransportSession()) {
-                watchNetwork(created);
-            }
-        }) as never);
     }
 
     void Promise.resolve(safe(() => deps.app.whenReady()))
