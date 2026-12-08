@@ -4,6 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import type { Logger } from '../shared/logger';
+import { readBreadcrumbDirectory } from './breadcrumb-journal';
 import { readMinidumpUploadInfo } from './minidump';
 import type { FetchLike } from './options';
 import { readReplayDirectory } from './replay-segments';
@@ -55,8 +56,10 @@ export interface NativeUploaderDeps {
     compress: boolean;
     fetch: FetchLike;
     logger: Logger;
-    currentReplay: () => Promise<BugSplatAttachment[]>;
+    /** The files a dump written during this run carries (recording, breadcrumbs). */
+    currentAttachments: () => Promise<BugSplatAttachment[]>;
     previousReplayDirectory: string | null;
+    previousBreadcrumbsDirectory: string | null;
     now?: () => number;
     sleep?: (ms: number) => Promise<void>;
 }
@@ -169,7 +172,14 @@ export class NativeUploader {
                       ],
                   })
                 : [];
-            if (await this.enqueue(dump, async () => replay)) {
+            // Breadcrumbs can be quiet for longer than the recording's pairing window, so they
+            // pair by session instead: the run that wrote them started before the dump.
+            const breadcrumbs = this.deps.previousBreadcrumbsDirectory
+                ? await readBreadcrumbDirectory(this.deps.previousBreadcrumbsDirectory, {
+                      until: dump.mtimeMs + NATIVE_UPLOAD_LIMITS.settleMs,
+                  })
+                : [];
+            if (await this.enqueue(dump, async () => [...replay, ...breadcrumbs])) {
                 sent += 1;
             }
         }
@@ -213,7 +223,7 @@ export class NativeUploader {
                 !this.busy.has(dump.id),
         );
         for (const dump of dumps) {
-            await this.enqueue(dump, this.deps.currentReplay);
+            await this.enqueue(dump, this.deps.currentAttachments);
         }
     }
 
@@ -232,7 +242,7 @@ export class NativeUploader {
                 (dump) => this.now() - dump.mtimeMs >= NATIVE_UPLOAD_LIMITS.settleMs,
             );
             for (const dump of ready) {
-                if (await this.enqueue(dump, this.deps.currentReplay)) {
+                if (await this.enqueue(dump, this.deps.currentAttachments)) {
                     sent += 1;
                 }
             }
@@ -257,20 +267,20 @@ export class NativeUploader {
         return !this.attempted.has(id) && (!report || report.status === 'trying');
     }
 
-    private enqueue(dump: Dump, replay: () => Promise<BugSplatAttachment[]>): Promise<boolean> {
+    private enqueue(
+        dump: Dump,
+        attachments: () => Promise<BugSplatAttachment[]>,
+    ): Promise<boolean> {
         if (this.busy.has(dump.id)) {
             return Promise.resolve(false);
         }
         this.busy.add(dump.id);
-        const run = this.chain.then(() => this.upload(dump, replay));
+        const run = this.chain.then(() => this.upload(dump, attachments));
         this.chain = run.catch(() => undefined);
         return run.finally(() => this.busy.delete(dump.id));
     }
 
-    private async upload(
-        dump: Dump,
-        replay: () => Promise<BugSplatAttachment[]>,
-    ): Promise<boolean> {
+    private async upload(dump: Dump, files: () => Promise<BugSplatAttachment[]>): Promise<boolean> {
         if (!this.isPending(dump.id)) {
             return false;
         }
@@ -291,7 +301,7 @@ export class NativeUploader {
         }
         this.attempted.add(dump.id);
         await this.mark(dump.id, 'trying', runs);
-        const attachments = await replay().catch(() => [] as BugSplatAttachment[]);
+        const attachments = await files().catch(() => [] as BugSplatAttachment[]);
         const form = buildUploadForm(
             info.parameters,
             { id: dump.id, data: new Uint8Array(data) },

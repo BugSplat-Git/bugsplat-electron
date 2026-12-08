@@ -6,6 +6,7 @@
  */
 import { ipcRenderer } from 'electron';
 import { record } from 'rrweb';
+import { continueClock } from '../shared/breadcrumbs';
 import {
     CHANNELS,
     type ReplayControlMessage,
@@ -41,6 +42,8 @@ export interface ReplayRecorderDeps {
     send: (lines: string[]) => void;
     record: typeof record;
     setTimeout: (fn: () => void, ms: number) => unknown;
+    /** The main process's session clock, continued in this process. */
+    now: () => number;
 }
 
 /** @internal Exposed for tests. */
@@ -68,7 +71,7 @@ export function createRecorder(config: ReplayRecordConfig, deps: ReplayRecorderD
                     if (event.type === META) {
                         flush();
                     }
-                    buffer.push(JSON.stringify(event));
+                    buffer.push(JSON.stringify({ ...event, timestamp: deps.now() }));
                     if (event.type === FULL_SNAPSHOT || endsInteraction(event)) {
                         flush();
                     } else if (!scheduled) {
@@ -122,14 +125,17 @@ export async function installReplay(): Promise<void> {
     if (!isMainFrame) {
         return;
     }
+    const sentAt = performance.now();
     const ready = (await ipcRenderer.invoke(CHANNELS.replayReady)) as ReplayReadyResponse | null;
     if (!ready?.config) {
         return;
     }
+    const now = continueClock(ready.clockMs, sentAt, performance.now());
     const recorder = createRecorder(ready.config, {
         send: (lines) => ipcRenderer.send(CHANNELS.replayEvents, lines),
         record,
         setTimeout: (fn, ms) => setTimeout(fn, ms),
+        now,
     });
     ipcRenderer.on(CHANNELS.replayControl, (_event, message: ReplayControlMessage) => {
         if (message?.record) {

@@ -1,6 +1,8 @@
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { BREADCRUMBS_FILE } from '../../src/main/breadcrumb-journal';
+import { BreadcrumbRecorder } from '../../src/main/breadcrumbs';
 import { describe, expect, it, vi } from 'vitest';
 import { createTestClient, okResponse, postedExceptions } from '../helpers/client';
 
@@ -139,6 +141,40 @@ describe('BugSplatElectron', () => {
             '[bugsplat]',
             expect.stringContaining('missing.txt'),
         );
+    });
+
+    it('attaches the breadcrumbs to error reports and feedback', async () => {
+        const { client, lastBody } = createTestClient();
+        client.breadcrumbs = new BreadcrumbRecorder();
+        client.addBreadcrumb('Opened settings', { category: 'ui', data: { tab: 'privacy' } });
+        await client.post(new Error('x'));
+        const file = lastBody().get(BREADCRUMBS_FILE) as Blob;
+        const [header, entry] = (await file.text())
+            .trim()
+            .split('\n')
+            .map((l) => JSON.parse(l));
+        expect(header).toMatchObject({
+            kind: 'header',
+            format: 'bugsplat-breadcrumbs',
+            version: 1,
+        });
+        expect(entry).toMatchObject({
+            kind: 'breadcrumb',
+            category: 'ui',
+            message: 'Opened settings',
+            data: { tab: 'privacy' },
+        });
+        await client.postFeedback('Title');
+        expect(await (lastBody().get(BREADCRUMBS_FILE) as Blob).text()).toContain(
+            'Opened settings',
+        );
+        await client.report({
+            kind: 'crash',
+            origin: 'main.unresponsive',
+            error: new Error('saved'),
+            breadcrumbs: [],
+        });
+        expect(lastBody().get(BREADCRUMBS_FILE)).toBeNull();
     });
 
     it('report() lets internal callers add context attributes and skip default files', async () => {

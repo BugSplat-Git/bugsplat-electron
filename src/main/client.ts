@@ -4,10 +4,12 @@ import {
     type BugSplatOptions,
     type BugSplatResponse,
 } from 'bugsplat';
+import type { BreadcrumbOptions } from '../shared/breadcrumbs';
 import type { IdentitySnapshot } from '../shared/identity';
 import type { Logger } from '../shared/logger';
 import type { ReportOrigin } from '../shared/protocol';
 import { toError } from '../shared/serialize-error';
+import type { BreadcrumbRecorder } from './breadcrumbs';
 import type { Capabilities } from './capabilities';
 import type { IdentityStore } from './identity-store';
 import type { FetchLike, PendingReport, ResolvedOptions } from './options';
@@ -44,6 +46,8 @@ export interface ReportInput {
      * earlier run carries that run's). Crash reports get the current recording by default.
      */
     replay?: BugSplatAttachment[];
+    /** Breadcrumbs to send instead of the current ones, as with `replay`. */
+    breadcrumbs?: BugSplatAttachment[];
 }
 
 export interface ClientDeps {
@@ -69,8 +73,14 @@ export class BugSplatElectron extends BugSplat {
     nativeStarted = false;
     /** @internal Set by `init()` when `replay` is on. */
     replay: ReplayController | null = null;
+    /** @internal Set by `init()` when breadcrumbs are on. */
+    breadcrumbs: BreadcrumbRecorder | null = null;
     /** @internal Set by `init()` when the SDK uploads native crash dumps itself. */
     nativeUploader: NativeUploader | null = null;
+    /** @internal Whether the dumps the SDK uploads carry the breadcrumbs. */
+    dumpsCarryBreadcrumbs = false;
+    /** @internal Set by `init()` to leave a breadcrumb for every error report sent. */
+    onErrorReported: ((error: Error, origin: ReportOrigin) => void) | null = null;
     private additionalFilePaths: string[];
     private readonly deps: ClientDeps;
 
@@ -144,6 +154,11 @@ export class BugSplatElectron extends BugSplat {
         this.additionalFilePaths = [...paths];
     }
 
+    /** Leave a breadcrumb, sent with the next crash or error report. */
+    addBreadcrumb(message: string, options?: BreadcrumbOptions): void {
+        this.breadcrumbs?.add('breadcrumb', message, options);
+    }
+
     /** Stop recording replay, e.g. on screens with account or payment details. */
     pauseReplay(): void {
         this.replay?.pause();
@@ -213,6 +228,7 @@ export class BugSplatElectron extends BugSplat {
             const replay =
                 input.replay ??
                 (input.kind === 'crash' && this.replay ? await this.replay.attachments() : []);
+            const breadcrumbs = input.breadcrumbs ?? this.breadcrumbs?.attachments() ?? [];
             const contextAttributes: Record<string, string> = {
                 'bugsplat.origin': input.origin,
                 'bugsplat.processType': 'browser',
@@ -228,7 +244,7 @@ export class BugSplatElectron extends BugSplat {
                     this.deps.sdkVersion,
                     contextAttributes,
                     options,
-                    [...fileAttachments, ...replay],
+                    [...fileAttachments, ...replay, ...breadcrumbs],
                 ),
             };
             const report = await runBeforePost(
@@ -243,6 +259,7 @@ export class BugSplatElectron extends BugSplat {
                 return await super.postFeedback(report.title ?? '', report.options);
             }
             const error = report.error ?? toError(original);
+            this.onErrorReported?.(error, input.origin);
             if (input.target) {
                 const { database, application, version } = input.target;
                 const poster = new BugSplat(database, application, version);

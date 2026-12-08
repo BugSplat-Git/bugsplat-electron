@@ -1,0 +1,63 @@
+import { describe, expect, it } from 'vitest';
+import {
+    BREADCRUMB_LIMITS,
+    continueClock,
+    fitBreadcrumb,
+    urlWithoutQuery,
+} from '../../src/shared/breadcrumbs';
+
+describe('fitBreadcrumb', () => {
+    it('defaults the category and level and keeps scalar data only', () => {
+        expect(
+            fitBreadcrumb('Opened settings', {
+                level: 'nope',
+                data: { tab: 'privacy', count: 2, on: true, nested: {}, bad: Number.NaN },
+            }),
+        ).toEqual({
+            level: 'info',
+            category: 'default',
+            message: 'Opened settings',
+            data: { tab: 'privacy', count: 2, on: true },
+        });
+    });
+
+    it('cuts the category to 64 bytes and the message to what is left, on a character boundary', () => {
+        const fitted = fitBreadcrumb('é'.repeat(400), {
+            category: 'c'.repeat(100),
+            data: { a: 1 },
+        });
+        expect(fitted.category).toHaveLength(BREADCRUMB_LIMITS.categoryBytes);
+        expect(Buffer.byteLength(fitted.message)).toBe(BREADCRUMB_LIMITS.entryBytes - 64);
+        expect(fitted.data).toBeUndefined();
+        expect(fitted.truncated).toBe(true);
+    });
+
+    it('drops data that does not fit whole, and says so', () => {
+        const fitted = fitBreadcrumb('short', { data: { blob: 'x'.repeat(500) } });
+        expect(fitted).toEqual({
+            level: 'info',
+            category: 'default',
+            message: 'short',
+            truncated: true,
+        });
+    });
+});
+
+describe('urlWithoutQuery', () => {
+    it('removes the query, fragment and credentials', () => {
+        expect(urlWithoutQuery('https://user:pw@example.com/api/orders?id=1#top')).toBe(
+            'https://example.com/api/orders',
+        );
+        expect(urlWithoutQuery('not a url?x=1')).toBe('not a url');
+    });
+});
+
+describe('continueClock', () => {
+    it("continues the main process's clock from the middle of the round trip", () => {
+        let monotonic = 1000;
+        const clock = continueClock(1_796_650_000_000, 990, 1010, () => monotonic);
+        expect(clock()).toBe(1_796_650_000_000);
+        monotonic = 1250.4;
+        expect(clock()).toBe(1_796_650_000_250);
+    });
+});

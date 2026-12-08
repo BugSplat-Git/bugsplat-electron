@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getClient, init, registerInitStep, resetForTests } from '../../src/main/init';
+import { addBreadcrumb } from '../../src/main/breadcrumbs';
 import type { Logger } from '../../src/shared/logger';
 
 const quiet = { captureUncaughtExceptions: false, captureUnhandledRejections: false };
@@ -96,6 +97,61 @@ describe('init', () => {
                 expect.stringMatching(/crashDumps[\\/]bugsplat-replay$/),
             );
             expect(client.nativeUploader).not.toBeNull();
+        });
+
+        it('uploads dumps itself with breadcrumbs alone when asked to', () => {
+            const client = init({
+                database: 'fred',
+                breadcrumbs: { attachToNativeCrashes: true },
+                main: quiet,
+                logger: null,
+            });
+            expect(startOptions().uploadToServer).toBe(false);
+            expect(client.nativeUploader).not.toBeNull();
+            expect(client.dumpsCarryBreadcrumbs).toBe(true);
+        });
+    });
+
+    describe('breadcrumbs', () => {
+        beforeEach(() => {
+            const root = mkdtempSync(join(tmpdir(), 'bugsplat-init-'));
+            vi.mocked(app.getPath).mockImplementation((name) => join(root, name));
+        });
+        afterEach(() => vi.mocked(app.getPath).mockImplementation(() => '/tmp/fake'));
+
+        it('keeps breadcrumbs left before init and attaches them with replay off', async () => {
+            addBreadcrumb('Starting up', { category: 'lifecycle' });
+            const fetchImpl = vi.fn(async () => new Response('{}', { status: 500 }));
+            const client = init({
+                database: 'fred',
+                main: quiet,
+                logger: null,
+                transport: fetchImpl as never,
+            });
+            client.addBreadcrumb('Signed in');
+            await client.post(new Error('x'));
+            const body = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1]
+                .body as FormData;
+            const text = await (body.get('bugsplat-breadcrumbs.ndjson') as Blob).text();
+            expect(
+                text
+                    .trim()
+                    .split('\n')
+                    .slice(1)
+                    .map((line) => JSON.parse(line).message),
+            ).toEqual(['Starting up', 'Signed in']);
+        });
+
+        it('keeps nothing when turned off', async () => {
+            addBreadcrumb('Starting up');
+            const client = init({
+                database: 'fred',
+                breadcrumbs: false,
+                main: quiet,
+                logger: null,
+            });
+            client.addBreadcrumb('Signed in');
+            expect(client.breadcrumbs?.attachments()).toEqual([]);
         });
     });
 

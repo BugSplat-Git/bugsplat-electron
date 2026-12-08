@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -543,4 +543,120 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
             Buffer.byteLength(hungSegment),
         );
     }, 90_000);
+
+    interface CapturedBreadcrumb {
+        kind: string;
+        timeMs: number;
+        lastTimeMs: number;
+        level: string;
+        category: string;
+        message: string;
+        data?: Record<string, unknown>;
+    }
+    const BREADCRUMBS = 'bugsplat-breadcrumbs.ndjson';
+    const breadcrumbsOf = (report: CapturedRequest) => {
+        const text = report.files[BREADCRUMBS]?.text;
+        expect(text, `no ${BREADCRUMBS}: ${Object.keys(report.files).join(', ')}`).toBeDefined();
+        const [header, ...entries] = text!
+            .trim()
+            .split('\n')
+            .map((line) => JSON.parse(line) as CapturedBreadcrumb & Record<string, unknown>);
+        expect(header).toMatchObject({
+            kind: 'header',
+            format: 'bugsplat-breadcrumbs',
+            version: 1,
+            sdk: 'electron',
+        });
+        return { header, entries, messages: entries.map((entry) => entry.message) };
+    };
+    const recordingTimes = (running: RunningApp): number[] =>
+        readdirSync(replayDir(running))
+            .filter((file) => file.endsWith('.rrweb.ndjson'))
+            .flatMap((file) => readFileSync(join(replayDir(running), file), 'utf8').split('\n'))
+            .filter(Boolean)
+            .map((line) => (JSON.parse(line) as { timestamp: number }).timestamp);
+
+    it('breadcrumbs: a renderer error carries the breadcrumbs, log lines and the session start', async () => {
+        launch('renderer-throw');
+        const report = await js.waitFor(isCrash);
+        const { header, entries, messages } = breadcrumbsOf(report);
+        expect(messages).toContain('App starting');
+        expect(messages).toContain('Window created');
+        expect(entries).toContainEqual(
+            expect.objectContaining({
+                kind: 'breadcrumb',
+                category: 'ui',
+                message: 'Demo started',
+                data: { scenario: 'renderer-throw' },
+            }),
+        );
+        expect(entries).toContainEqual(
+            expect.objectContaining({
+                kind: 'log',
+                category: 'console',
+                level: 'warning',
+                message: expect.stringContaining('Settings not found'),
+            }),
+        );
+        expect(entries).toContainEqual(
+            expect.objectContaining({
+                kind: 'breadcrumb',
+                category: 'network',
+                level: 'warning',
+                message: 'Request failed: GET app://bundle/settings.json',
+                data: { status: 404, api: 'fetch' },
+            }),
+        );
+        const manifest = JSON.parse(report.files[REPLAY_MANIFEST]?.text ?? '{}');
+        expect(manifest.sessionStartMs).toBe(header.sessionStartMs);
+        for (const entry of entries) {
+            expect(entry.timeMs).toBeGreaterThanOrEqual(header.sessionStartMs as number);
+        }
+    });
+
+    // The dump can be sent before the renderer's last console line or the process-gone event
+    // reaches main, so only what happened before the crash is certain to be in it.
+    const demoStarted = (scenario: string) =>
+        expect.objectContaining({ category: 'ui', message: 'Demo started', data: { scenario } });
+
+    it('breadcrumbs: a renderer minidump carries them', async () => {
+        launch('renderer-crash');
+        const crash = await crashpad.waitFor();
+        const { entries, messages } = breadcrumbsOf(crash);
+        expect(messages).toContain('Window created');
+        expect(entries).toContainEqual(demoStarted('renderer-crash'));
+    });
+
+    it("breadcrumbs: a main-process minidump carries the crashed run's breadcrumbs at the next launch", async () => {
+        const crashed = await crashMain();
+        const times = recordingTimes(crashed);
+        launch('main-post', { userData: crashed.userData });
+        const crash = await crashpad.waitFor(undefined, 30_000);
+        const { messages, entries } = breadcrumbsOf(crash);
+        expect(messages).toContain('Crashing the main process on purpose');
+        expect(entries).toContainEqual(
+            expect.objectContaining({ message: 'Demo started', data: { scenario: 'main-crash' } }),
+        );
+        expect(times.length).toBeGreaterThan(0);
+        const last = Math.max(...entries.map((entry) => entry.lastTimeMs));
+        expect(Math.abs(last - Math.max(...times))).toBeLessThan(5_000);
+    }, 90_000);
+
+    it('breadcrumbs: with replay off, dumps carry them when asked to', async () => {
+        launch('renderer-crash', {
+            extraEnv: { BUGSPLAT_REPLAY: '0', BUGSPLAT_E2E_BREADCRUMBS_NATIVE: '1' },
+        });
+        const crash = await crashpad.waitFor();
+        expect(fromCrashpad(crash)).toBe(false);
+        expect(crash.files[REPLAY_MANIFEST]).toBeUndefined();
+        expect(breadcrumbsOf(crash).entries).toContainEqual(demoStarted('renderer-crash'));
+    });
+
+    it('breadcrumbs: the watchdog attaches them while main is stuck', async () => {
+        launch('main-hang');
+        const report = await js.waitFor(isMainHang, 30_000);
+        expect(breadcrumbsOf(report).entries).toContainEqual(
+            expect.objectContaining({ message: 'Demo started', data: { scenario: 'main-hang' } }),
+        );
+    }, 60_000);
 });

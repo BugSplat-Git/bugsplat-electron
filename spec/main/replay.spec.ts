@@ -36,6 +36,7 @@ function writer(maxSegmentBytes = 5 * 1024 * 1024) {
         rrwebVersion: '2.3.1',
         checkoutEveryMs: 15000,
         maxSegmentBytes,
+        sessionStartMs: 1_796_650_000_000,
         logger: log,
     });
     const read = (file: string) => readFileSync(join(directory, file), 'utf8');
@@ -57,6 +58,7 @@ describe('SegmentWriter', () => {
             format: 'rrweb',
             rrwebVersion: '2.3.1',
             checkoutEveryMs: 15000,
+            sessionStartMs: 1_796_650_000_000,
             width: 1280,
             height: 720,
             files: [SEG0],
@@ -250,6 +252,7 @@ describe('ReplayController', () => {
         const b = fakeContents(2);
         expect(ready(a)).toEqual({
             record: true,
+            clockMs: expect.any(Number),
             config: expect.objectContaining({
                 checkoutEveryMs: 15000,
                 maskAllInputs: true,

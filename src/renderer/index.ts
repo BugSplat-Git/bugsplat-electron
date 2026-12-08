@@ -4,21 +4,24 @@ import {
     type BugSplatOptions,
     type BugSplatResponse,
 } from 'bugsplat';
+import type { BreadcrumbOptions } from '../shared/breadcrumbs';
 import type { IdentityPatch, IdentitySnapshot } from '../shared/identity';
 import { createLogger, type Logger } from '../shared/logger';
-import type {
-    BridgeConfig,
-    BugSplatBridge,
-    PostRequest,
-    RendererContext,
-    ReportOrigin,
-    SerializedAttachment,
-    SerializedError,
-    SerializedPostOptions,
+import {
+    BRIDGE_KEY,
+    type BridgeConfig,
+    type BugSplatBridge,
+    type PostRequest,
+    type RendererContext,
+    type ReportOrigin,
+    type SerializedAttachment,
+    type SerializedError,
+    type SerializedPostOptions,
 } from '../shared/protocol';
 import { deserializeError, serializeError, toError } from '../shared/serialize-error';
 import { installCapture } from './capture';
 import { locateBridge } from './bridge-locator';
+import { installNetworkBreadcrumbs } from './network';
 
 export const SDK_VERSION: string = __SDK_VERSION__;
 
@@ -37,7 +40,14 @@ export interface RendererInitOptions {
     logger?: Logger | null;
 }
 
-export type { BugSplatBridge, IdentitySnapshot, IdentityPatch, BugSplatOptions, BugSplatResponse };
+export type {
+    BugSplatBridge,
+    IdentitySnapshot,
+    IdentityPatch,
+    BugSplatOptions,
+    BugSplatResponse,
+    BreadcrumbOptions,
+};
 
 const CLIENT_KEY = '__bugsplatRendererClient';
 
@@ -143,6 +153,11 @@ export class BugSplatRenderer extends BugSplat {
             delete this.localAttributes[key];
             this.applyLocalAttributes();
         });
+    }
+
+    /** Leave a breadcrumb in the main process (no effect without the preload bridge). */
+    addBreadcrumb(message: string, options?: BreadcrumbOptions): void {
+        this.bridge?.addBreadcrumb?.(message, options);
     }
 
     /** Pause replay capture in the main process (no effect without the preload bridge). */
@@ -353,6 +368,15 @@ export function init(options: RendererInitOptions = {}): BugSplatRenderer {
     } catch (error) {
         logger.error('failed to install error capture', error);
     }
+    if (client.mode !== 'http' && config?.breadcrumbs?.network) {
+        try {
+            installNetworkBreadcrumbs(scope as never, ({ message, level, data }) =>
+                client.addBreadcrumb(message, { category: 'network', level, data }),
+            );
+        } catch (error) {
+            logger.error('failed to install network breadcrumbs', error);
+        }
+    }
     if (client.mode === 'http' && !client.database) {
         logger.warn(
             'no preload bridge was found and no database was given: reports cannot be sent from this renderer',
@@ -392,6 +416,17 @@ export async function post(
         } as BugSplatResponse;
     }
     return client.post(error, options);
+}
+
+/** Leave a breadcrumb in the main process. Works before `init()` when the preload bridge is there. */
+export function addBreadcrumb(message: string, options?: BreadcrumbOptions): void {
+    const client = getClient();
+    if (client) {
+        client.addBreadcrumb(message, options);
+        return;
+    }
+    const scope = scopeOf() as unknown as Record<string, BugSplatBridge | undefined> | null;
+    scope?.[BRIDGE_KEY]?.addBreadcrumb?.(message, options);
 }
 
 export function setAttribute(key: string, value: string): void {

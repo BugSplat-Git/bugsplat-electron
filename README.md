@@ -97,30 +97,31 @@ That's it. Throw an error in either process, or call `process.crash()`, and the 
 
 `init()` accepts the following options. Everything but `database` is optional.
 
-| Option                            | Type                         | Default                          | Description                                                                                                                                                                                       |
-| --------------------------------- | ---------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `database`                        | `string`                     | —                                | Your BugSplat database. Without it reporting is disabled (with a warning).                                                                                                                        |
-| `application`                     | `string`                     | `app.name`                       | Application name (`product` on native reports, `appName` on JS reports).                                                                                                                          |
-| `version`                         | `string`                     | `app.getVersion()`               | Application version.                                                                                                                                                                              |
-| `appKey`                          | `string`                     |                                  | Application key (`key` on native reports).                                                                                                                                                        |
-| `user`, `email`                   | `string`                     |                                  | User identity. `email` is what BugSplat's Electron endpoint reads today; `user` is searchable as an attribute.                                                                                    |
-| `description`                     | `string`                     |                                  | Description (`comments` on native reports).                                                                                                                                                       |
-| `notes`                           | `string`                     |                                  | Notes (`notes` on native reports, `notes` attribute on JS reports).                                                                                                                               |
-| `attributes`                      | `Record<string, string>`     | `{}`                             | Searchable key/value attributes, applied to native crash keys and JS reports.                                                                                                                     |
-| `additionalFilePaths`             | `string[]`                   | `[]`                             | Files attached to main-process JS reports (10 MB total).                                                                                                                                          |
-| `native`                          | `false \| NativeOptions`     | see below                        | `crashReporter.start()` options. `false` disables native reporting.                                                                                                                               |
-| `preload`                         | `false \| PreloadOptions`    | `{ register: true }`             | Automatic preload registration (see [Renderer setup](#renderer-setup)).                                                                                                                           |
-| `main`                            | `MainProcessOptions`         | see below                        | Main-process JS error handling.                                                                                                                                                                   |
-| `renderer`                        | `RendererCaptureOptions`     | capture everything               | Defaults pushed to every renderer (`captureErrors`, `captureUnhandledRejections`, `includeUrl`).                                                                                                  |
-| `processGone`                     | `ProcessGoneOptions`         | minidump-less reasons            | Companion JS reports for `render-process-gone` / `child-process-gone` (see [How it works](#how-it-works)).                                                                                        |
-| `unresponsive`                    | `boolean`                    | `true`                           | Report hung renderers, with the JavaScript stack. Requires serving your UI from a custom protocol; see [Renderer hangs](#renderer-hangs).                                                         |
-| `experimentalNativeRendererHangs` | `boolean`                    | `false`                          | Experimental. End a renderer hung outside JavaScript to capture a minidump of it; see [Renderer hangs outside JavaScript](#renderer-hangs-outside-javascript).                                    |
-| `experimentalMainProcessHangs`    | `boolean`                    | `false`                          | Experimental. Report main-process hangs with main's JavaScript stack; see [Main-process hangs (experimental)](#main-process-hangs-experimental).                                                  |
-| `replay`                          | `boolean \| ReplayOptions`   | `false`                          | Opt-in. Attach the last 15 to 30 seconds of the focused window, recorded with rrweb; see [Replay](#replay).                                                                                       |
-| `transport`                       | `'node' \| 'net' \| fetch`   | `'node'`                         | `'net'` sends JS reports through Electron's network stack from an in-memory session (system proxy, PAC and enterprise certificates; your app's cookies are never sent).                           |
-| `beforePost`                      | `(report) => report \| null` |                                  | Inspect, modify or drop (`null`) every report before it is sent.                                                                                                                                  |
-| `trustSender`                     | `(event) => boolean`         | top-level frames, no `<webview>` | Which renderer frames may read the identity, change it and post reports. Set it if your app loads third-party pages in its own windows (see [Identity and attributes](#identity-and-attributes)). |
-| `logger`                          | `Logger \| null`             | `console`                        | SDK diagnostics. `null` silences them.                                                                                                                                                            |
+| Option                            | Type                            | Default                          | Description                                                                                                                                                                                       |
+| --------------------------------- | ------------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `database`                        | `string`                        | —                                | Your BugSplat database. Without it reporting is disabled (with a warning).                                                                                                                        |
+| `application`                     | `string`                        | `app.name`                       | Application name (`product` on native reports, `appName` on JS reports).                                                                                                                          |
+| `version`                         | `string`                        | `app.getVersion()`               | Application version.                                                                                                                                                                              |
+| `appKey`                          | `string`                        |                                  | Application key (`key` on native reports).                                                                                                                                                        |
+| `user`, `email`                   | `string`                        |                                  | User identity. `email` is what BugSplat's Electron endpoint reads today; `user` is searchable as an attribute.                                                                                    |
+| `description`                     | `string`                        |                                  | Description (`comments` on native reports).                                                                                                                                                       |
+| `notes`                           | `string`                        |                                  | Notes (`notes` on native reports, `notes` attribute on JS reports).                                                                                                                               |
+| `attributes`                      | `Record<string, string>`        | `{}`                             | Searchable key/value attributes, applied to native crash keys and JS reports.                                                                                                                     |
+| `additionalFilePaths`             | `string[]`                      | `[]`                             | Files attached to main-process JS reports (10 MB total).                                                                                                                                          |
+| `native`                          | `false \| NativeOptions`        | see below                        | `crashReporter.start()` options. `false` disables native reporting.                                                                                                                               |
+| `preload`                         | `false \| PreloadOptions`       | `{ register: true }`             | Automatic preload registration (see [Renderer setup](#renderer-setup)).                                                                                                                           |
+| `main`                            | `MainProcessOptions`            | see below                        | Main-process JS error handling.                                                                                                                                                                   |
+| `renderer`                        | `RendererCaptureOptions`        | capture everything               | Defaults pushed to every renderer (`captureErrors`, `captureUnhandledRejections`, `includeUrl`).                                                                                                  |
+| `processGone`                     | `ProcessGoneOptions`            | minidump-less reasons            | Companion JS reports for `render-process-gone` / `child-process-gone` (see [How it works](#how-it-works)).                                                                                        |
+| `unresponsive`                    | `boolean`                       | `true`                           | Report hung renderers, with the JavaScript stack. Requires serving your UI from a custom protocol; see [Renderer hangs](#renderer-hangs).                                                         |
+| `experimentalNativeRendererHangs` | `boolean`                       | `false`                          | Experimental. End a renderer hung outside JavaScript to capture a minidump of it; see [Renderer hangs outside JavaScript](#renderer-hangs-outside-javascript).                                    |
+| `experimentalMainProcessHangs`    | `boolean`                       | `false`                          | Experimental. Report main-process hangs with main's JavaScript stack; see [Main-process hangs (experimental)](#main-process-hangs-experimental).                                                  |
+| `replay`                          | `boolean \| ReplayOptions`      | `false`                          | Opt-in. Attach the last 15 to 30 seconds of the focused window, recorded with rrweb; see [Replay](#replay).                                                                                       |
+| `breadcrumbs`                     | `boolean \| BreadcrumbsOptions` | `true`                           | Breadcrumbs and log lines attached to the reports the SDK sends; see [Breadcrumbs](#breadcrumbs).                                                                                                 |
+| `transport`                       | `'node' \| 'net' \| fetch`      | `'node'`                         | `'net'` sends JS reports through Electron's network stack from an in-memory session (system proxy, PAC and enterprise certificates; your app's cookies are never sent).                           |
+| `beforePost`                      | `(report) => report \| null`    |                                  | Inspect, modify or drop (`null`) every report before it is sent.                                                                                                                                  |
+| `trustSender`                     | `(event) => boolean`            | top-level frames, no `<webview>` | Which renderer frames may read the identity, change it and post reports. Set it if your app loads third-party pages in its own windows (see [Identity and attributes](#identity-and-attributes)). |
+| `logger`                          | `Logger \| null`                | `console`                        | SDK diagnostics. `null` silences them.                                                                                                                                                            |
 
 `native`: `submitURL` (default `https://{database}.bugsplat.com/post/electron/v2/crash.php`), `productName`, `uploadToServer` (`true`), `ignoreSystemCrashHandler` (`true`), `rateLimit` (`false`), `compress` (`true`), `extra` (main-process crash keys), `globalExtra` (crash keys sent with every process; they cannot change after startup, so identity fields are rejected here).
 
@@ -135,12 +136,13 @@ bugsplat.setAttribute(key, value); bugsplat.setAttributes({ ... }); bugsplat.rem
 bugsplat.getIdentity();                       // current snapshot
 await bugsplat.post(error, options);          // never rejects; resolves { error, response, original }
 await bugsplat.postFeedback(title, options);  // user feedback
+bugsplat.addBreadcrumb(message, options);     // see Breadcrumbs
 bugsplat.pauseReplay();                // stop recording (replay only)
 bugsplat.resumeReplay();               // record again, starting with a full snapshot
 bugsplat.crash();                             // process.crash(), for testing
 ```
 
-The renderer client (`init()` / `getClient()` from `@bugsplat/electron/renderer`) has the same setters, `post()` and `postFeedback()`, plus `mode` (`'bridge'`, `'ipc'` or `'http'`), `getIdentity()`, `pauseReplay()` and `resumeReplay()`.
+The renderer client (`init()` / `getClient()` from `@bugsplat/electron/renderer`) has the same setters, `post()` and `postFeedback()`, plus `mode` (`'bridge'`, `'ipc'` or `'http'`), `getIdentity()`, `addBreadcrumb()`, `pauseReplay()` and `resumeReplay()`.
 
 ## How it works
 
@@ -277,6 +279,73 @@ init({
 - Nothing is recorded while paused, and the replay jumps to the snapshot taken on resume.
 
 **Limits.** rrweb runs in the preload's isolated world. It sees the DOM, mutations, scrolling, mouse and input events, but not CSS rules a page adds with `CSSStyleSheet.insertRule()` after a segment's full snapshot (those appear at the next snapshot), nor fonts a page script loads with `FontFace`. `<webview>` guests and pages that fail `trustSender` are never recorded.
+
+## Breadcrumbs
+
+Breadcrumbs are short notes about what happened before a report: a window opening, a request failing, a step your app marks. The SDK keeps the last 128 breadcrumbs and, separately, the last 256 console warnings and errors, so log lines never push breadcrumbs out. Every crash, error, hang and feedback report the SDK sends carries them as `bugsplat-breadcrumbs.ndjson`. They are on by default and work with or without replay. When both are on, breadcrumbs and recording share one clock, so they line up in time.
+
+Leave your own from the main process, before or after `init()`, or from a renderer:
+
+```ts
+import { addBreadcrumb } from '@bugsplat/electron';
+
+addBreadcrumb('Opened settings', { category: 'ui', data: { tab: 'privacy' } });
+```
+
+```ts
+import { addBreadcrumb } from '@bugsplat/electron/renderer';
+
+addBreadcrumb('Checkout started', { level: 'info', data: { items: 3 } });
+```
+
+`level` is `debug`, `info` (the default), `warning`, `error` or `fatal`. `data` holds strings, numbers and booleans. An entry's category, message and data together are kept under 512 bytes: a longer message is cut and its data dropped. An entry that repeats the one before it is counted rather than added again. Renderer breadcrumbs travel through the SDK preload, from pages that pass `trustSender`; without the preload they are ignored.
+
+The SDK also adds these, each with its own switch under `automatic`:
+
+| Switch       | Category     | What                                                                                 |
+| ------------ | ------------ | ------------------------------------------------------------------------------------ |
+| `navigation` | `navigation` | Pages that fail to load.                                                             |
+| `window`     | `window`     | Windows created, closed, focused, blurred, full screen, unresponsive and responsive. |
+| `process`    | `process`    | Renderer and child processes that go away.                                           |
+| `lifecycle`  | `lifecycle`  | Suspend, resume, screen lock and unlock, and quit.                                   |
+| `network`    | `network`    | Failed requests; see [Network breadcrumbs](#network-breadcrumbs).                    |
+| `update`     | `update`     | Events from Electron's `autoUpdater`.                                                |
+| `error`      | `error`      | Each error report the SDK sends.                                                     |
+| `console`    | log lines    | Console messages from renderers (`console`) and from the main process (`main`).      |
+
+Clicks, typing and page changes are not added as breadcrumbs: with replay on, the recording already shows them.
+
+<a id="network-breadcrumbs"></a>**Network breadcrumbs.** The SDK adds a breadcrumb for each request that fails: a response with status 400 or above, or a request that never gets a response. Aborted requests and successful ones are not recorded. Each breadcrumb keeps the method, the URL without credentials, query string or fragment, the status or the error message, and the API that made the request. Headers and bodies are never read.
+
+We cover these requests:
+
+- In the main process, `net.fetch()` and `net.request()`. The SDK wraps both when `init()` runs, and your code gets back exactly what Electron returns. The SDK's own report uploads are not recorded.
+- In a renderer, `fetch()` and `XMLHttpRequest` from pages that call `init()` from `@bugsplat/electron/renderer`. The wrappers are installed by that `init()`, so requests made before it are not recorded.
+
+Requests from pages that don't load the renderer entry are not covered, nor are resource loads (images, scripts, stylesheets), Node's `http`, `https` and global `fetch` in the main process, or `session.fetch()`. A page that fails to load still shows up under `navigation`.
+
+```ts
+init({
+    database: process.env.BUGSPLAT_DATABASE!,
+    breadcrumbs: {
+        logLevel: 'error',
+        automatic: { network: false },
+        beforeAdd: (breadcrumb) => (breadcrumb.message.includes('token') ? null : breadcrumb),
+    },
+});
+```
+
+| Option                  | Default   | Description                                                                                                                                                     |
+| ----------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`               | `true`    | `false` (or `breadcrumbs: false`) keeps nothing.                                                                                                                |
+| `automatic`             | all on    | One switch per source above.                                                                                                                                    |
+| `logLevel`              | `warning` | Lowest console level kept as a log line.                                                                                                                        |
+| `beforeAdd`             |           | Receives each breadcrumb and log line (`kind` tells them apart) and returns it, changed or not, or `null` to drop it. An entry is dropped if the filter throws. |
+| `attachToNativeCrashes` |           | Native crash reports carry breadcrumbs whenever the SDK sends the minidumps itself, which replay turns on. See below.                                           |
+
+**Native crashes.** Electron's `crashReporter` can't attach files to a minidump, so breadcrumbs go with native crashes only when the SDK sends the minidumps itself, as described in [Native crashes](#native-crashes-with-replay). With replay on, that is the default. With replay off, set `attachToNativeCrashes: true` to have the SDK send them, with the same trade-off: a main-process crash is then sent at the next launch. `attachToNativeCrashes: false` never attaches breadcrumbs to native crashes.
+
+**On disk.** The main process keeps breadcrumbs in memory and appends them to `<userData>/bugsplat/breadcrumbs`, so a main-process crash doesn't lose them. At startup the previous run's breadcrumbs move to `breadcrumbs-previous`, for reports from that run that are sent at this launch. `beforePost` receives the file as an attachment and can remove it.
 
 ## Identity and attributes
 

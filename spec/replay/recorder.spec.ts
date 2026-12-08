@@ -13,6 +13,7 @@ function setup() {
     });
     const timers: Array<() => void> = [];
     const send = vi.fn();
+    let clock = 1_796_650_000_000;
     const recorder = createRecorder(
         {
             checkoutEveryMs: 15000,
@@ -22,7 +23,12 @@ function setup() {
             inlineImages: true,
             collectFonts: true,
         },
-        { send, record: record as never, setTimeout: (fn) => timers.push(fn) },
+        {
+            send,
+            record: record as never,
+            setTimeout: (fn) => timers.push(fn),
+            now: () => (clock += 10),
+        },
     );
     return {
         recorder,
@@ -54,6 +60,16 @@ describe('replay recorder', () => {
         emit({ type: 2, data: {}, timestamp: 2 });
         expect(send).toHaveBeenCalledTimes(1);
         expect(send.mock.calls[0][0].map((line: string) => JSON.parse(line).type)).toEqual([4, 2]);
+    });
+
+    it('stamps events with the session clock, not the time rrweb read', () => {
+        const { recorder, send, emit } = setup();
+        recorder.start();
+        emit({ type: 4, data: { width: 1, height: 1 }, timestamp: 1 });
+        emit({ type: 2, data: {}, timestamp: 2 });
+        expect(send.mock.calls[0][0].map((line: string) => JSON.parse(line).timestamp)).toEqual([
+            1_796_650_000_010, 1_796_650_000_020,
+        ]);
     });
 
     it('batches incremental events and flushes before the next checkout', () => {

@@ -67,6 +67,8 @@ export interface WatchdogConfig {
     pendingPath: string;
     /** Replay directory; the worker attaches the recording while main is stuck. */
     replayDirectory?: string;
+    /** Breadcrumbs journal directory, attached the same way. */
+    breadcrumbsDirectory?: string;
 }
 
 /** A hang the worker found, ready to post. */

@@ -1,5 +1,10 @@
 import type { BugSplatOptions } from 'bugsplat';
 import type { IpcMainEvent, IpcMainInvokeEvent, Session } from 'electron';
+import {
+    isBreadcrumbLevel,
+    type BreadcrumbData,
+    type BreadcrumbLevel,
+} from '../shared/breadcrumbs';
 import type { IdentityPatch } from '../shared/identity';
 import type { Logger } from '../shared/logger';
 import type { ReportOrigin } from '../shared/protocol';
@@ -163,6 +168,63 @@ export interface ResolvedReplayOptions {
     attachToNativeCrashes: boolean;
 }
 
+/** Automatic breadcrumbs and log lines, each on by default. */
+export interface AutomaticBreadcrumbs {
+    /** Pages that fail to load. */
+    navigation?: boolean;
+    /** Windows created, closed, focused, blurred, full screen, unresponsive and responsive again. */
+    window?: boolean;
+    /** Renderer and child processes that go away. */
+    process?: boolean;
+    /** Suspend, resume, screen lock and unlock, and quit. */
+    lifecycle?: boolean;
+    /** Failed `net.fetch()` and `net.request()` calls in main, and `fetch()` and `XMLHttpRequest` in renderers that call the renderer `init()`. */
+    network?: boolean;
+    /** Events from Electron's `autoUpdater`. */
+    update?: boolean;
+    /** Every error report the SDK sends. */
+    error?: boolean;
+    /** Console messages from renderers and the main process, from `logLevel` up, as log lines. */
+    console?: boolean;
+}
+
+/** An entry as `beforeAdd` sees it. */
+export interface Breadcrumb {
+    kind: 'breadcrumb' | 'log';
+    /** Unix milliseconds, on the same clock as the replay recording. */
+    timeMs: number;
+    level: BreadcrumbLevel;
+    category: string;
+    message: string;
+    data?: BreadcrumbData;
+}
+
+export type BeforeAddBreadcrumb = (breadcrumb: Breadcrumb) => Breadcrumb | null | undefined | void;
+
+export interface BreadcrumbsOptions {
+    /** Default `true`. */
+    enabled?: boolean;
+    automatic?: AutomaticBreadcrumbs;
+    /** Lowest console level kept as a log line. Default `warning`. */
+    logLevel?: BreadcrumbLevel;
+    /** Change a breadcrumb or log line, or return `null` to drop it. An entry is dropped if this throws. */
+    beforeAdd?: BeforeAddBreadcrumb;
+    /**
+     * Send breadcrumbs with native crash dumps. By default they go with the dumps whenever the
+     * SDK sends them, which replay turns on. `true` has the SDK send dumps even with
+     * replay off, so a main-process crash arrives at the next launch. `false` never
+     * attaches them to dumps.
+     */
+    attachToNativeCrashes?: boolean;
+}
+
+export interface ResolvedBreadcrumbOptions {
+    automatic: Required<AutomaticBreadcrumbs>;
+    logLevel: BreadcrumbLevel;
+    beforeAdd?: BeforeAddBreadcrumb;
+    attachToNativeCrashes?: boolean;
+}
+
 export interface BugSplatElectronOptions {
     /** BugSplat database. Required; without it reporting is disabled (with a warning). */
     database: string;
@@ -205,6 +267,11 @@ export interface BugSplatElectronOptions {
      * seconds on disk and attach it to crash, error and hang reports the SDK sends.
      */
     replay?: boolean | ReplayOptions;
+    /**
+     * On by default. Keep the last 128 breadcrumbs and 256 log lines and attach them to the
+     * reports the SDK sends. `false` turns them off.
+     */
+    breadcrumbs?: boolean | BreadcrumbsOptions;
     transport?: TransportOption;
     /** Single interception point for every report. Return `null` to drop it. */
     beforePost?: BeforePostHook;
@@ -255,6 +322,7 @@ export interface ResolvedOptions {
     experimentalNativeRendererHangs: boolean;
     experimentalMainProcessHangs: boolean;
     replay: false | ResolvedReplayOptions;
+    breadcrumbs: false | ResolvedBreadcrumbOptions;
     transport: TransportOption;
     beforePost?: BeforePostHook;
     trustSender?: TrustSender;
@@ -321,12 +389,65 @@ export function resolveReplay(
     };
 }
 
-/** Whether the SDK uploads native crash dumps itself, with the replay recording. */
+export function resolveBreadcrumbs(
+    value: boolean | BreadcrumbsOptions | undefined,
+): false | ResolvedBreadcrumbOptions {
+    if (value === false) {
+        return false;
+    }
+    const options = value === true || value === undefined ? {} : value;
+    if (options.enabled === false) {
+        return false;
+    }
+    const automatic = options.automatic ?? {};
+    return {
+        automatic: {
+            navigation: automatic.navigation !== false,
+            window: automatic.window !== false,
+            process: automatic.process !== false,
+            lifecycle: automatic.lifecycle !== false,
+            network: automatic.network !== false,
+            update: automatic.update !== false,
+            error: automatic.error !== false,
+            console: automatic.console !== false,
+        },
+        logLevel: isBreadcrumbLevel(options.logLevel) ? options.logLevel : 'warning',
+        beforeAdd: typeof options.beforeAdd === 'function' ? options.beforeAdd : undefined,
+        attachToNativeCrashes:
+            typeof options.attachToNativeCrashes === 'boolean'
+                ? options.attachToNativeCrashes
+                : undefined,
+    };
+}
+
+/**
+ * Whether the SDK uploads native crash dumps itself, with the files they carry: the session
+ * replay recording (`replay.attachToNativeCrashes`, on by default with replay)
+ * or breadcrumbs (`breadcrumbs.attachToNativeCrashes: true`).
+ */
 export function usesSdkNativeUpload(options: ResolvedOptions): boolean {
     return (
         !!options.database &&
         options.native !== false &&
         options.native.uploadToServer &&
+        ((options.replay !== false && options.replay.attachToNativeCrashes) ||
+            (options.breadcrumbs !== false && options.breadcrumbs.attachToNativeCrashes === true))
+    );
+}
+
+/** Whether dumps the SDK uploads carry breadcrumbs. */
+export function breadcrumbsOnNativeCrashes(options: ResolvedOptions): boolean {
+    return (
+        usesSdkNativeUpload(options) &&
+        options.breadcrumbs !== false &&
+        options.breadcrumbs.attachToNativeCrashes !== false
+    );
+}
+
+/** Whether dumps the SDK uploads carry the replay recording. */
+export function replayOnNativeCrashes(options: ResolvedOptions): boolean {
+    return (
+        usesSdkNativeUpload(options) &&
         options.replay !== false &&
         options.replay.attachToNativeCrashes
     );
@@ -399,6 +520,7 @@ export function resolveOptions(
         experimentalNativeRendererHangs: options.experimentalNativeRendererHangs === true,
         experimentalMainProcessHangs: options.experimentalMainProcessHangs === true,
         replay: resolveReplay(options.replay),
+        breadcrumbs: resolveBreadcrumbs(options.breadcrumbs),
         transport: options.transport ?? 'node',
         beforePost: options.beforePost,
         trustSender: options.trustSender,

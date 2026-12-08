@@ -11,7 +11,13 @@ import {
     listDumps,
     uploadUrl,
 } from '../../src/main/native-upload';
-import { resolveOptions, usesSdkNativeUpload } from '../../src/main/options';
+import {
+    breadcrumbsOnNativeCrashes,
+    replayOnNativeCrashes,
+    resolveOptions,
+    usesSdkNativeUpload,
+} from '../../src/main/options';
+import { BREADCRUMBS_FILE } from '../../src/main/breadcrumb-journal';
 import { REPLAY_MANIFEST, SEGMENT_FILES } from '../../src/main/replay-segments';
 import { buildMinidump } from '../helpers/minidump';
 
@@ -55,6 +61,7 @@ function setup(options: { compress?: boolean; replay?: boolean } = {}) {
     const root = mkdtempSync(join(tmpdir(), 'bugsplat-native-'));
     const database = join(root, 'Crashpad');
     const previous = join(root, 'replay-previous');
+    const breadcrumbsPrevious = join(root, 'breadcrumbs-previous');
     const statePath = join(root, 'native-uploads.json');
     let now = NOW;
     const posted: Posted[] = [];
@@ -86,7 +93,7 @@ function setup(options: { compress?: boolean; replay?: boolean } = {}) {
         return new Response('ok', { status: next });
     });
     const logger = { log: vi.fn(), warn: vi.fn(), error: vi.fn() };
-    const currentReplay = vi.fn(async () => [
+    const currentAttachments = vi.fn(async () => [
         { filename: REPLAY_MANIFEST, data: new TextEncoder().encode('{"current":true}') },
     ]);
     const addDump = (n: number, ageMs: number, directory = 'completed', extra = {}) => {
@@ -112,8 +119,9 @@ function setup(options: { compress?: boolean; replay?: boolean } = {}) {
             compress: options.compress ?? true,
             fetch: fetch as never,
             logger,
-            currentReplay,
+            currentAttachments,
             previousReplayDirectory: options.replay === false ? null : previous,
+            previousBreadcrumbsDirectory: breadcrumbsPrevious,
             now: () => now,
             sleep: async (ms) => {
                 now += ms;
@@ -126,9 +134,10 @@ function setup(options: { compress?: boolean; replay?: boolean } = {}) {
         responses,
         fetch,
         logger,
-        currentReplay,
+        currentAttachments,
         addDump,
         writePrevious,
+        breadcrumbsPrevious,
         uploader,
         state,
         advance: (ms: number) => (now += ms),
@@ -247,6 +256,51 @@ describe('NativeUploader', () => {
         expect(Object.keys(test.posted[0].files)).toEqual(['upload_file_minidump']);
     });
 
+    it("sends a dump from the last run with that run's breadcrumbs up to the crash", async () => {
+        const writeJournal = (directory: string, sessionStartMs: number) => {
+            mkdirSync(directory, { recursive: true });
+            const entry = (seq: number, timeMs: number) =>
+                JSON.stringify({
+                    kind: 'breadcrumb',
+                    seq,
+                    timeMs,
+                    lastTimeMs: timeMs,
+                    repeat: 1,
+                    level: 'info',
+                    category: 'ui',
+                    message: `step ${seq}`,
+                });
+            writeFileSync(
+                join(directory, 'breadcrumbs-0.ndjson'),
+                [
+                    JSON.stringify({
+                        kind: 'header',
+                        format: 'bugsplat-breadcrumbs-journal',
+                        version: 1,
+                        generation: 0,
+                        sdkVersion: '1.2.3',
+                        sessionStartMs,
+                    }),
+                    entry(1, NOW - 600_000),
+                    entry(2, NOW - 30_000),
+                    '',
+                ].join('\n'),
+            );
+        };
+        const test = setup({ replay: false });
+        test.addDump(1, 60_000);
+        writeJournal(test.breadcrumbsPrevious, NOW - 3_600_000);
+        await test.uploader().uploadEarlierDumps();
+        const lines = test.posted[0].files[BREADCRUMBS_FILE].trim().split('\n');
+        expect(lines.map((line) => JSON.parse(line).message)).toEqual([undefined, 'step 1']);
+
+        const later = setup({ replay: false });
+        later.addDump(1, 60_000);
+        writeJournal(later.breadcrumbsPrevious, NOW - 50_000);
+        await later.uploader().uploadEarlierDumps();
+        expect(Object.keys(later.posted[0].files)).toEqual(['upload_file_minidump']);
+    });
+
     it('sends at most maxPerLaunch dumps per launch, newest first, and the rest later', async () => {
         const test = setup();
         for (let n = 1; n <= 7; n++) {
@@ -356,6 +410,48 @@ describe('NativeUploader', () => {
 });
 
 describe('usesSdkNativeUpload', () => {
+    const resolve = (options: Parameters<typeof resolveOptions>[0]) =>
+        resolveOptions(options, { appName: 'a', appVersion: '1' });
+
+    it('is on for breadcrumbs alone only when asked, and says which files dumps carry', () => {
+        const crumbsOnly = resolve({
+            database: 'fred',
+            breadcrumbs: { attachToNativeCrashes: true },
+        });
+        expect(usesSdkNativeUpload(crumbsOnly)).toBe(true);
+        expect(breadcrumbsOnNativeCrashes(crumbsOnly)).toBe(true);
+        expect(replayOnNativeCrashes(crumbsOnly)).toBe(false);
+
+        const replay = resolve({ database: 'fred', replay: true });
+        expect(breadcrumbsOnNativeCrashes(replay)).toBe(true);
+        expect(replayOnNativeCrashes(replay)).toBe(true);
+
+        const replayWithoutCrumbs = resolve({
+            database: 'fred',
+            replay: true,
+            breadcrumbs: { attachToNativeCrashes: false },
+        });
+        expect(usesSdkNativeUpload(replayWithoutCrumbs)).toBe(true);
+        expect(breadcrumbsOnNativeCrashes(replayWithoutCrumbs)).toBe(false);
+
+        const crumbsWithoutReplay = resolve({
+            database: 'fred',
+            replay: { attachToNativeCrashes: false },
+            breadcrumbs: { attachToNativeCrashes: true },
+        });
+        expect(usesSdkNativeUpload(crumbsWithoutReplay)).toBe(true);
+        expect(replayOnNativeCrashes(crumbsWithoutReplay)).toBe(false);
+
+        expect(
+            usesSdkNativeUpload(
+                resolve({
+                    database: 'fred',
+                    breadcrumbs: { enabled: false, attachToNativeCrashes: true },
+                }),
+            ),
+        ).toBe(false);
+    });
+
     const uses = (options: Parameters<typeof resolveOptions>[0]) =>
         usesSdkNativeUpload(resolveOptions(options, { appName: 'a', appVersion: '1' }));
 

@@ -1,0 +1,90 @@
+// @vitest-environment happy-dom
+import { describe, expect, it, vi } from 'vitest';
+import { installNetworkBreadcrumbs } from '../../src/renderer/network';
+
+class FakeXhr extends EventTarget {
+    status = 0;
+    open(_method: string, _url: string): void {}
+    send(): void {}
+}
+
+function fakeScope() {
+    const fetch = vi.fn(async (input: unknown, _init?: unknown) => {
+        const url = String(input);
+        if (url.includes('offline')) {
+            throw new TypeError('Failed to fetch');
+        }
+        if (url.includes('cancel')) {
+            throw new DOMException('The user aborted a request.', 'AbortError');
+        }
+        return { status: url.includes('missing') ? 404 : 200 };
+    });
+    const XMLHttpRequest = class extends FakeXhr {};
+    return { fetch, XMLHttpRequest, location: { href: 'app://bundle/index.html' } };
+}
+
+describe('installNetworkBreadcrumbs', () => {
+    it("records the page's failed fetches with relative URLs resolved and no query", async () => {
+        const scope = fakeScope();
+        const record = vi.fn();
+        installNetworkBreadcrumbs(scope as never, record);
+        await scope.fetch('/api/missing?token=1', { method: 'delete' });
+        await expect(scope.fetch('https://api.test/offline')).rejects.toThrow('Failed to fetch');
+        await expect(scope.fetch('https://api.test/cancel')).rejects.toThrow();
+        await scope.fetch('https://api.test/fine');
+        expect(record.mock.calls.map(([crumb]) => crumb)).toEqual([
+            {
+                message: 'Request failed: DELETE app://bundle/api/missing',
+                level: 'warning',
+                data: { status: 404, api: 'fetch' },
+            },
+            {
+                message: 'Request failed: GET https://api.test/offline',
+                level: 'error',
+                data: { error: 'Failed to fetch', api: 'fetch' },
+            },
+        ]);
+    });
+
+    it('records failed XMLHttpRequests once per send, and restores everything', () => {
+        const scope = fakeScope();
+        const { fetch } = scope;
+        const { open, send } = scope.XMLHttpRequest.prototype;
+        const record = vi.fn();
+        const dispose = installNetworkBreadcrumbs(scope as never, record);
+        const xhr = new scope.XMLHttpRequest();
+        xhr.open('GET', 'https://api.test/orders?id=2');
+        xhr.send();
+        xhr.status = 500;
+        xhr.dispatchEvent(new Event('loadend'));
+        xhr.open('GET', 'https://api.test/orders');
+        xhr.send();
+        xhr.status = 0;
+        xhr.dispatchEvent(new Event('error'));
+        xhr.dispatchEvent(new Event('loadend'));
+        xhr.open('GET', 'https://api.test/orders');
+        xhr.send();
+        xhr.dispatchEvent(new Event('abort'));
+        xhr.dispatchEvent(new Event('loadend'));
+        expect(record.mock.calls.map(([crumb]) => [crumb.level, crumb.data])).toEqual([
+            ['error', { status: 500, api: 'xhr' }],
+            ['error', { error: 'Network error', api: 'xhr' }],
+        ]);
+        dispose();
+        expect(scope.fetch).toBe(fetch);
+        expect(scope.XMLHttpRequest.prototype.open).toBe(open);
+        expect(scope.XMLHttpRequest.prototype.send).toBe(send);
+    });
+
+    it('installs once per page and never throws into it', async () => {
+        const scope = fakeScope();
+        const record = vi.fn(() => {
+            throw new Error('bridge gone');
+        });
+        installNetworkBreadcrumbs(scope as never, record);
+        const wrapped = scope.fetch;
+        installNetworkBreadcrumbs(scope as never, record);
+        expect(scope.fetch).toBe(wrapped);
+        await expect(scope.fetch('https://api.test/missing')).resolves.toEqual({ status: 404 });
+    });
+});

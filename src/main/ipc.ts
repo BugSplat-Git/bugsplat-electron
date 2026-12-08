@@ -25,6 +25,7 @@ import {
 import { deserializeError } from '../shared/serialize-error';
 import { truncateUtf8 } from '../shared/text';
 import type { BugSplatElectron } from './client';
+import { sessionNowMs, sessionStartMs } from './clock';
 import type { ResolvedOptions, TrustSender } from './options';
 import { KeyedRateLimiter } from './rate-limit';
 
@@ -210,6 +211,15 @@ function safe<T>(fn: () => T): T | undefined {
     }
 }
 
+/** A renderer's time for its breadcrumb, if it is one this session could have produced. */
+function rendererTime(value: unknown): number | undefined {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return undefined;
+    }
+    const now = sessionNowMs();
+    return value >= sessionStartMs() && value <= now ? Math.round(value) : now;
+}
+
 /** Context attributes derived from the sending webContents (all `bugsplat.*`). */
 export function senderContext(
     sender: WebContents | undefined,
@@ -294,6 +304,9 @@ export function buildBridgeConfig(options: ResolvedOptions, sdkVersion: string):
             fallback: options.preload !== false && options.preload.fallbackCapture,
             includeUrl: options.renderer.includeUrl,
         },
+        breadcrumbs: {
+            network: options.breadcrumbs !== false && options.breadcrumbs.automatic.network,
+        },
     };
 }
 
@@ -374,6 +387,7 @@ export function installIpc(
                 protocolVersion: PROTOCOL_VERSION,
                 config,
                 identity: trusted ? client.store.get() : emptyIdentity(),
+                clockMs: sessionNowMs(),
             };
             event.returnValue = response;
         } catch (error) {
@@ -458,7 +472,24 @@ export function installIpc(
         }
     };
 
+    const onBreadcrumb = (event: IpcMainEvent, raw: unknown): void => {
+        try {
+            if (!client.breadcrumbs || !isRecord(raw) || !trust(event)) {
+                return;
+            }
+            client.breadcrumbs.add(
+                'breadcrumb',
+                optionalString(raw.message, LIMITS.messageBytes) ?? '',
+                { category: raw.category, level: raw.level, data: raw.data } as never,
+                rendererTime(raw.timeMs),
+            );
+        } catch (error) {
+            logger.error('breadcrumb handler failed', error);
+        }
+    };
+
     deps.ipcMain.on(CHANNELS.hello, onHello);
+    deps.ipcMain.on(CHANNELS.breadcrumb, onBreadcrumb);
     deps.ipcMain.handle(CHANNELS.post, onPost);
     deps.ipcMain.handle(CHANNELS.update, onUpdate);
     deps.ipcMain.handle(CHANNELS.replay, onReplay);
@@ -473,6 +504,7 @@ export function installIpc(
     return () => {
         unsubscribe();
         deps.ipcMain.removeListener(CHANNELS.hello, onHello);
+        deps.ipcMain.removeListener(CHANNELS.breadcrumb, onBreadcrumb);
         deps.ipcMain.removeHandler(CHANNELS.post);
         deps.ipcMain.removeHandler(CHANNELS.update);
         deps.ipcMain.removeHandler(CHANNELS.replay);

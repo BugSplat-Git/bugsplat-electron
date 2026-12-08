@@ -1,5 +1,6 @@
 import { app, crashReporter, net } from 'electron';
 import { createLogger, type Logger } from '../shared/logger';
+import { resetBreadcrumbsForTests } from './breadcrumbs';
 import { detectCapabilities } from './capabilities';
 import { BugSplatElectron } from './client';
 import { IdentityStore } from './identity-store';
@@ -159,4 +160,5 @@ export function getClient(): BugSplatElectron | null {
 /** @internal */
 export function resetForTests(): void {
     delete (globalThis as GlobalWithClient)[GLOBAL_KEY];
+    resetBreadcrumbsForTests();
 }

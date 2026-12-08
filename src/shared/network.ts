@@ -1,0 +1,57 @@
+import { urlWithoutQuery, type BreadcrumbData, type BreadcrumbLevel } from './breadcrumbs';
+
+const IGNORED_SCHEMES = ['devtools:', 'chrome:', 'chrome-extension:', 'data:', 'blob:'];
+const ABORTED = ['AbortError', 'net::ERR_ABORTED'];
+
+export type RequestOutcome = { status: number } | { error: string };
+
+export interface RequestBreadcrumb {
+    message: string;
+    level: BreadcrumbLevel;
+    data: BreadcrumbData;
+}
+
+/**
+ * The breadcrumb for a finished request, or `null` when it succeeded, was aborted or used an
+ * internal scheme. Only the method, the URL without credentials, query or fragment, the status
+ * or error, and the API that sent it are kept.
+ */
+export function requestBreadcrumb(
+    method: string | undefined,
+    url: string,
+    outcome: RequestOutcome,
+    api: string,
+): RequestBreadcrumb | null {
+    if (IGNORED_SCHEMES.some((scheme) => url.startsWith(scheme))) {
+        return null;
+    }
+    const message = `Request failed: ${(method || 'GET').toUpperCase()} ${urlWithoutQuery(url)}`;
+    if ('status' in outcome) {
+        if (outcome.status < 400) {
+            return null;
+        }
+        return {
+            message,
+            level: outcome.status >= 500 ? 'error' : 'warning',
+            data: { status: outcome.status, api },
+        };
+    }
+    if (ABORTED.includes(outcome.error)) {
+        return null;
+    }
+    return { message, level: 'error', data: { error: outcome.error, api } };
+}
+
+/** The error name or message of a failed request, as recorded. */
+export function requestError(error: unknown): string {
+    if (error instanceof Error || (typeof error === 'object' && error !== null)) {
+        const { name, message } = error as { name?: unknown; message?: unknown };
+        if (name === 'AbortError') {
+            return 'AbortError';
+        }
+        if (typeof message === 'string' && message) {
+            return message.split('\n')[0].replace(/(\w+:\/\/[^\s?#]*)[?#]\S*/g, '$1');
+        }
+    }
+    return String(error);
+}

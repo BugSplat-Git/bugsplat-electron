@@ -21,6 +21,8 @@ export interface ReplayManifest {
     format: 'rrweb';
     rrwebVersion: string;
     checkoutEveryMs: number;
+    /** Start of the session clock that stamps the events and the breadcrumbs, Unix ms. */
+    sessionStartMs: number;
     width: number;
     height: number;
     files: string[];
@@ -32,6 +34,7 @@ export interface SegmentWriterOptions {
     rrwebVersion: string;
     checkoutEveryMs: number;
     maxSegmentBytes: number;
+    sessionStartMs: number;
     logger: Logger;
 }
 
@@ -131,6 +134,7 @@ export class SegmentWriter {
             format: 'rrweb',
             rrwebVersion: this.options.rrwebVersion,
             checkoutEveryMs: this.options.checkoutEveryMs,
+            sessionStartMs: this.options.sessionStartMs,
             width: this.width,
             height: this.height,
             files,

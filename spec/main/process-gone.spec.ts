@@ -162,6 +162,18 @@ describe('installProcessGone', () => {
             app.emit('render-process-gone', {}, wc(), { reason: 'abnormal-exit', exitCode: 1 });
             expect(report.mock.calls[0][0].replay).toEqual([]);
             expect(report.mock.calls[1][0].replay).toBeUndefined();
+            expect(report.mock.calls[0][0].breadcrumbs).toBeUndefined();
+        });
+
+        it('leaves the breadcrumbs off those reports only when the dumps carry them', () => {
+            const { app, report, client } = withUploader({
+                renderer: ['crashed', 'abnormal-exit'],
+            });
+            client.dumpsCarryBreadcrumbs = true;
+            app.emit('render-process-gone', {}, wc(), { reason: 'crashed', exitCode: 11 });
+            app.emit('render-process-gone', {}, wc(), { reason: 'abnormal-exit', exitCode: 1 });
+            expect(report.mock.calls[0][0].breadcrumbs).toEqual([]);
+            expect(report.mock.calls[1][0].breadcrumbs).toBeUndefined();
         });
     });
 });

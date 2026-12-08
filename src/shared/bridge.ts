@@ -1,3 +1,4 @@
+import { continueClock, type BreadcrumbOptions } from './breadcrumbs';
 import { diffExtras, toNativeExtras, type IdentityPatch, type IdentitySnapshot } from './identity';
 import type { Logger } from './logger';
 import {
@@ -7,6 +8,7 @@ import {
     type BugSplatBridge,
     type HelloRequest,
     type HelloResponse,
+    type BreadcrumbMessage,
     type IdentityMessage,
     type PostRequest,
     type PostResult,
@@ -14,6 +16,7 @@ import {
 
 export interface IpcRendererLike {
     sendSync(channel: string, ...args: unknown[]): unknown;
+    send?(channel: string, ...args: unknown[]): void;
     invoke(channel: string, ...args: unknown[]): Promise<unknown>;
     on(channel: string, listener: (event: unknown, ...args: unknown[]) => void): unknown;
 }
@@ -34,6 +37,8 @@ export interface BridgeDeps {
     logger?: Logger;
     /** Invoked when the renderer SDK claims capture. */
     onClaim?: () => void;
+    /** This process's monotonic clock in milliseconds. Default `performance.now()`. */
+    monotonic?: () => number;
 }
 
 /**
@@ -51,6 +56,8 @@ export function createBridge(deps: BridgeDeps): BugSplatBridge {
     let lastSeq = -1;
     let applied: Record<string, string> = {};
     const listeners = new Set<(snapshot: IdentitySnapshot) => void>();
+    let clock: (() => number) | null = null;
+    const monotonic = deps.monotonic ?? (() => performance.now());
 
     const isSnapshot = (
         snapshot: IdentitySnapshot | null | undefined,
@@ -110,11 +117,15 @@ export function createBridge(deps: BridgeDeps): BugSplatBridge {
         sandboxed: deps.sandboxed,
     };
     try {
+        const sentAt = monotonic();
         const response = deps.ipcRenderer.sendSync(CHANNELS.hello, hello) as
             HelloResponse | null | undefined;
         if (response && typeof response === 'object' && response.config) {
             mode = 'main';
             config = response.config;
+            if (typeof response.clockMs === 'number') {
+                clock = continueClock(response.clockMs, sentAt, monotonic(), monotonic);
+            }
             applyIdentity(response.identity);
         }
     } catch (error) {
@@ -160,6 +171,20 @@ export function createBridge(deps: BridgeDeps): BugSplatBridge {
                 await deps.ipcRenderer.invoke(CHANNELS.replay, { paused: paused === true });
             } catch (error) {
                 logger?.warn('replay pause/resume failed', error);
+            }
+        },
+        addBreadcrumb: (message: string, options?: BreadcrumbOptions): void => {
+            try {
+                const breadcrumb: BreadcrumbMessage = {
+                    message: String(message),
+                    category: options?.category,
+                    level: options?.level,
+                    data: options?.data,
+                    timeMs: clock?.(),
+                };
+                deps.ipcRenderer.send?.(CHANNELS.breadcrumb, breadcrumb);
+            } catch (error) {
+                logger?.warn('addBreadcrumb failed', error);
             }
         },
         claim: () => {
