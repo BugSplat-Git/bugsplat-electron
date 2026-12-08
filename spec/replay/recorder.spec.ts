@@ -70,6 +70,26 @@ describe('replay recorder', () => {
         expect(send.mock.calls[1][0].map((line: string) => JSON.parse(line).type)).toEqual([4]);
     });
 
+    it('sends clicks and typing at once, with what was waiting before them', () => {
+        const { recorder, send, emit } = setup();
+        recorder.start();
+        emit({ type: 3, data: { source: 0 }, timestamp: 3 });
+        emit({ type: 3, data: { source: 1 }, timestamp: 4 });
+        expect(send).not.toHaveBeenCalled();
+        emit({ type: 3, data: { source: 2, type: 2 }, timestamp: 5 });
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send.mock.calls[0][0]).toHaveLength(3);
+        emit({ type: 3, data: { source: 5, text: '*' }, timestamp: 6 });
+        expect(send).toHaveBeenCalledTimes(2);
+        emit({ type: 3, data: { source: 3 }, timestamp: 7 });
+        emit({ type: 3, data: { source: 2, type: 1 }, timestamp: 8 });
+        emit({ type: 3, data: { source: 2, type: 5 }, timestamp: 9 });
+        expect(send).toHaveBeenCalledTimes(2);
+        emit({ type: 3, data: { source: 2, type: 0 }, timestamp: 10 });
+        expect(send).toHaveBeenCalledTimes(3);
+        expect(send.mock.calls[2][0]).toHaveLength(4);
+    });
+
     it('stops recording and drops what it has not sent', () => {
         const { recorder, stopRecording, send, emit } = setup();
         recorder.start();

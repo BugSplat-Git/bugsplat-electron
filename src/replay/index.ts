@@ -17,6 +17,25 @@ const INSTALLED_FLAG = '__bugsplatReplayInstalled';
 const FLUSH_MS = 250;
 const META = 4;
 const FULL_SNAPSHOT = 2;
+const INCREMENTAL_SNAPSHOT = 3;
+const MOUSE_INTERACTION = 2;
+const INPUT = 5;
+// rrweb's MouseUp, Click, ContextMenu, DblClick and TouchEnd: the end of each interaction.
+const INTERACTION_ENDS = new Set([0, 2, 3, 4, 9]);
+
+type RecordedEvent = { type: number; data?: unknown };
+
+// Clicks and typing go out at once: they are often the last thing before a crash.
+function endsInteraction(event: RecordedEvent): boolean {
+    if (event.type !== INCREMENTAL_SNAPSHOT) {
+        return false;
+    }
+    const data = event.data as { source?: number; type?: number } | undefined;
+    return (
+        data?.source === INPUT ||
+        (data?.source === MOUSE_INTERACTION && INTERACTION_ENDS.has(data.type ?? -1))
+    );
+}
 
 export interface ReplayRecorderDeps {
     send: (lines: string[]) => void;
@@ -50,7 +69,7 @@ export function createRecorder(config: ReplayRecordConfig, deps: ReplayRecorderD
                         flush();
                     }
                     buffer.push(JSON.stringify(event));
-                    if (event.type === FULL_SNAPSHOT) {
+                    if (event.type === FULL_SNAPSHOT || endsInteraction(event)) {
                         flush();
                     } else if (!scheduled) {
                         scheduled = true;
