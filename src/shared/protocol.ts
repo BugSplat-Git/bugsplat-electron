@@ -103,6 +103,7 @@ export interface PostRequest {
     kind: 'crash' | 'feedback';
     origin: ReportOrigin;
     error?: SerializedError;
+    /** The feedback group. Renaming this field would need a new `PROTOCOL_VERSION`. */
     title?: string;
     options?: SerializedPostOptions;
     context: RendererContext;

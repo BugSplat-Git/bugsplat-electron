@@ -19,7 +19,7 @@ export interface ReportInput {
     kind: 'crash' | 'feedback';
     origin: ReportOrigin;
     error?: Error;
-    title?: string;
+    group?: string;
     options?: MainPostOptions;
     /** Context attributes (`bugsplat.*`), merged between identity attributes and per-call attributes. */
     contextAttributes?: Record<string, string>;
@@ -161,13 +161,17 @@ export class BugSplatElectron extends BugSplat {
         });
     }
 
-    override postFeedback(title: string, options?: MainPostOptions): Promise<BugSplatResponse> {
-        return this.report({ kind: 'feedback', origin: 'main.feedback', title, options });
+    /**
+     * Post user feedback. `group` is the group to file the report under, such as "Bug", "Friction",
+     * "Configuration" or "Idea"; put the specifics of one report in `options.description`.
+     */
+    override postFeedback(group: string, options?: MainPostOptions): Promise<BugSplatResponse> {
+        return this.report({ kind: 'feedback', origin: 'main.feedback', group, options });
     }
 
     /** @internal Shared implementation for every report that leaves the main process. */
     async report(input: ReportInput): Promise<BugSplatResponse> {
-        const original: Error | string = input.error ?? input.title ?? '';
+        const original: Error | string = input.error ?? input.group ?? '';
         if (!this.enabled) {
             return this.failure(
                 'BugSplat Error: reporting is disabled (no database configured)',
@@ -190,7 +194,7 @@ export class BugSplatElectron extends BugSplat {
                 kind: input.kind,
                 origin: input.origin,
                 error: input.error,
-                title: input.title,
+                group: input.group,
                 options: mergeReportOptions(
                     input.identity ?? this.deps.store.get(),
                     this.deps.sdkVersion,
@@ -208,7 +212,7 @@ export class BugSplatElectron extends BugSplat {
                 return this.failure('BugSplat Error: report dropped by beforePost', original);
             }
             if (report.kind === 'feedback') {
-                return await super.postFeedback(report.title ?? '', report.options);
+                return await super.postFeedback(report.group ?? '', report.options);
             }
             const error = report.error ?? toError(original);
             if (input.target) {

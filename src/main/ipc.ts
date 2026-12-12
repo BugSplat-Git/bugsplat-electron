@@ -403,7 +403,7 @@ export function installIpc(
                 kind: request.kind,
                 origin: request.origin,
                 error: request.error ? deserializeError(request.error) : undefined,
-                title: request.title,
+                group: request.title,
                 options: request.options,
                 contextAttributes,
                 skipDefaultFiles: true,

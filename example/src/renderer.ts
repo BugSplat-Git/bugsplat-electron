@@ -94,7 +94,7 @@ async function runRendererScenario(name: string): Promise<void> {
             }
         }
         case 'renderer-feedback': {
-            const result = await client.postFeedback('Feedback from the example page', {
+            const result = await client.postFeedback('Idea', {
                 description: 'BugSplat rocks!',
             });
             log(result.error ? `feedback failed: ${result.error.message}` : 'feedback posted');

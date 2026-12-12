@@ -159,6 +159,21 @@ describe('renderer init (bridge mode)', () => {
         expect(request.context.href).toBe(window.location.href);
     });
 
+    it('posts feedback through the bridge with the group in the title field', async () => {
+        const client = init();
+        const result = await client.postFeedback('UX (Menus)', { description: 'details' });
+        expect(result.error).toBeNull();
+        expect(result.original).toBe('UX (Menus)');
+        expect(bridge.post).toHaveBeenCalledWith(
+            expect.objectContaining({
+                kind: 'feedback',
+                origin: 'renderer.feedback',
+                title: 'UX (Menus)',
+                options: expect.objectContaining({ description: 'details' }),
+            }),
+        );
+    });
+
     it('turns bridge errors into { error } and never rejects', async () => {
         (bridge.post as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
             error: 'rate limited',

@@ -133,9 +133,11 @@ bugsplat.setDescription(text); bugsplat.setNotes(text);
 bugsplat.setAttribute(key, value); bugsplat.setAttributes({ ... }); bugsplat.removeAttribute(key);
 bugsplat.getIdentity();                       // current snapshot
 await bugsplat.post(error, options);          // never rejects; resolves { error, response, original }
-await bugsplat.postFeedback(title, options);  // user feedback
+await bugsplat.postFeedback(group, options);  // user feedback
 bugsplat.crash();                             // process.crash(), for testing
 ```
+
+`postFeedback()` takes the group to file the report under, such as `Bug`, `Friction`, `Configuration` or `Idea`, or a narrower one such as `UX (Menus)`. Put the specifics of one report in `options.description`. A `beforePost` hook receives the group as `report.group`.
 
 The renderer client (`init()` / `getClient()` from `@bugsplat/electron/renderer`) has the same setters, `post()` and `postFeedback()`, plus `mode` (`'bridge'`, `'ipc'` or `'http'`) and `getIdentity()`.
 
