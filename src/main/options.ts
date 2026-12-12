@@ -110,8 +110,8 @@ export interface PendingReport {
     origin: ReportOrigin;
     /** Present for `kind: 'crash'`. */
     error?: Error;
-    /** Present for `kind: 'feedback'`. */
-    title?: string;
+    /** Present for `kind: 'feedback'`: the group the feedback is filed under. */
+    group?: string;
     /** Fully merged post options (identity + context + per-call). */
     options: BugSplatOptions;
 }

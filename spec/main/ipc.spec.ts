@@ -394,7 +394,7 @@ describe('validatePostRequest', () => {
         });
     });
 
-    it('requires a title for feedback', () => {
+    it('requires a group, sent as title, for feedback', () => {
         expect(validatePostRequest({ kind: 'feedback', context: {} })).toBeNull();
         expect(validatePostRequest({ kind: 'feedback', title: 'T', context: {} })?.origin).toBe(
             'renderer.feedback',

@@ -196,7 +196,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
 
         launch('renderer-feedback');
         const feedback = await js.waitFor(isFeedback);
-        expect(feedback.fields.title).toBe('Feedback from the example page');
+        expect(feedback.fields.title).toBe('Idea');
         expect(feedback.fields.description).toBe('BugSplat rocks!');
         expect(feedback.fields.user).toBe('Fred');
     });

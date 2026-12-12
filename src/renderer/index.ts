@@ -196,20 +196,24 @@ export class BugSplatRenderer extends BugSplat {
         );
     }
 
+    /**
+     * Post user feedback. `group` is the group to file the report under, such as "Bug", "Friction",
+     * "Configuration" or "Idea"; put the specifics of one report in `options.description`.
+     */
     override async postFeedback(
-        title: string,
+        group: string,
         options?: BugSplatOptions,
     ): Promise<BugSplatResponse> {
         return this.send(
             {
                 kind: 'feedback',
                 origin: 'renderer.feedback',
-                title,
+                title: group,
                 options: await this.serializeOptions(options),
                 context: this.context(),
             },
-            title,
-            () => super.postFeedback(title, options),
+            group,
+            () => super.postFeedback(group, options),
         );
     }
 
