@@ -104,7 +104,12 @@ export function wrapNet(net: NetLike, record: (crumb: RequestBreadcrumb) => void
         'fetch',
         (original) =>
             function (this: unknown, ...given: unknown[]): unknown {
-                const args = fetchArguments(given);
+                let args: unknown[];
+                try {
+                    args = fetchArguments(given);
+                } catch (error) {
+                    return Promise.reject(error);
+                }
                 fetchDepth++;
                 let result: unknown;
                 try {

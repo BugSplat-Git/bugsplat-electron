@@ -255,6 +255,20 @@ describe('BreadcrumbRecorder', () => {
         expect(entries.at(-1).message).toBe('burst 4999');
     });
 
+    it('keeps the earliest and latest time of a repeat that arrives out of order', () => {
+        const { crumbs, configure, base } = recorder();
+        configure();
+        crumbs.add('breadcrumb', 'same', {}, base + 3000);
+        crumbs.add('breadcrumb', 'same', {}, base + 1000);
+        const [entry] = read(crumbs.attachments()).entries;
+        expect([entry.timeMs, entry.lastTimeMs, entry.repeat]).toEqual([
+            base + 1000,
+            base + 3000,
+            2,
+        ]);
+        expect(read(crumbs.attachments(base + 2000)).entries).toHaveLength(1);
+    });
+
     it('keeps the journals of two concurrent instances apart', async () => {
         const root = mkdtempSync(join(tmpdir(), 'bugsplat-breadcrumbs-'));
         const first = recorder({}, join(root, 'runs', 'a', 'breadcrumbs'));

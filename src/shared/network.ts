@@ -22,8 +22,14 @@ export function requestBreadcrumb(
     outcome: RequestOutcome,
     api: string,
 ): RequestBreadcrumb | null {
-    // Schemes are case-insensitive: `DATA:` must not carry its payload into a breadcrumb.
-    const start = url.trimStart().slice(0, 24).toLowerCase();
+    // As the URL parser reads it: leading spaces and controls dropped, tabs and newlines removed
+    // anywhere, the scheme in any case. `DATA:` or `da\tta:` must not carry their payload.
+    const start = url
+        .replace(/[\t\n\r]/g, '')
+        // eslint-disable-next-line no-control-regex -- the URL parser strips these
+        .replace(/^[\u0000-\u0020]+/, '')
+        .slice(0, 24)
+        .toLowerCase();
     if (IGNORED_SCHEMES.some((scheme) => start.startsWith(scheme))) {
         return null;
     }
@@ -80,23 +86,22 @@ function isRequest(input: object): boolean {
 /**
  * `fetch()` arguments with a URL-like first argument (a `URL` or any other object that is not a
  * `Request`) turned into its string once, so the request and its breadcrumb use the same
- * conversion. Anything else, or a conversion that throws, is left for `fetch()` itself.
+ * conversion. A conversion that throws is thrown, once: the caller rejects with it, as `fetch()`
+ * would, rather than converting again.
  */
 export function fetchArguments(args: unknown[]): unknown[] {
+    const [input] = args;
+    let keep: boolean;
     try {
-        const [input] = args;
-        if (
+        keep =
             args.length === 0 ||
             input === null ||
             (typeof input !== 'object' && typeof input !== 'function') ||
-            isRequest(input)
-        ) {
-            return args;
-        }
-        return [String(input), ...args.slice(1)];
+            isRequest(input);
     } catch {
         return args;
     }
+    return keep ? args : [String(input), ...args.slice(1)];
 }
 
 const NET_ERROR = /net::ERR_[A-Z0-9_]+/;

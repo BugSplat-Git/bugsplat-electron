@@ -70,7 +70,12 @@ export function installNetworkBreadcrumbs(
     const originalFetch = scope.fetch;
     if (typeof originalFetch === 'function') {
         swap(scope, 'fetch', function (this: unknown, ...given: unknown[]): unknown {
-            const args = fetchArguments(given);
+            let args: unknown[];
+            try {
+                args = fetchArguments(given);
+            } catch (error) {
+                return Promise.reject(error);
+            }
             const result = (originalFetch as (...a: unknown[]) => unknown).apply(this, args);
             const aborted = fetchAborted(args[0], args[1]);
             let target: Target;
@@ -158,18 +163,19 @@ export function installNetworkBreadcrumbs(
         const send = prototype.send;
         swap(prototype, 'open', function (this: XMLHttpRequest, ...args: unknown[]): void {
             // The method and URL are converted once, here, and open() gets the strings, so the
-            // request and its breadcrumb agree. With fewer than two arguments, or a conversion
-            // that throws, open() gets what it was given and reports the error itself.
+            // request and its breadcrumb agree. A conversion that throws is thrown, as open()
+            // would; converting again could configure another request. With fewer than two
+            // arguments open() gets what it was given and reports the error itself.
             let call = args;
             let target: { method: string; url: string } | undefined;
             if (args.length >= 2) {
+                const method = `${args[0] as string}`;
+                const url = `${args[1] as string}`;
+                call = [method, url, ...args.slice(2)];
                 try {
-                    const method = `${args[0] as string}`;
-                    const url = `${args[1] as string}`;
-                    call = [method, url, ...args.slice(2)];
                     target = { method, url: absolute(url) };
                 } catch {
-                    call = args;
+                    target = undefined;
                 }
             }
             (open as (...a: unknown[]) => void).apply(this, call);

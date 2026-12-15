@@ -156,7 +156,10 @@ export async function postPendingHang(
             const { report, session } = pending;
             // The current recording and breadcrumbs only go with this run's own report:
             // instances sharing userData share the pending file, so it may be another run's.
-            const own = postedFrom === 'pending' && session.replayRunId === client.runs?.runId;
+            const own =
+                postedFrom === 'pending' &&
+                isRunId(session.replayRunId) &&
+                session.replayRunId === client.runs?.runId;
             const replay = own
                 ? undefined
                 : await previousRunReplay(client, claim, session.replayRunId);

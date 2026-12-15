@@ -234,7 +234,34 @@ describe('installNetworkBreadcrumbs', () => {
         const record = vi.fn();
         installNetworkBreadcrumbs(scope as never, record);
         await scope.fetch('DATA:text/plain,missing-secret');
+        await scope.fetch(' da\tta:text/plain,missing-secret');
         expect(record).not.toHaveBeenCalled();
+    });
+
+    it('rejects, as fetch would, when converting the URL throws, without converting again', async () => {
+        const scope = fakeScope();
+        const original = scope.fetch;
+        const record = vi.fn();
+        installNetworkBreadcrumbs(scope as never, record);
+        let calls = 0;
+        const flaky = {
+            toString: () => {
+                calls += 1;
+                if (calls === 1) {
+                    throw new TypeError('not yet');
+                }
+                return 'https://api.test/missing';
+            },
+        };
+        await expect(scope.fetch(flaky)).rejects.toThrow('not yet');
+        expect(calls).toBe(1);
+        expect(original).not.toHaveBeenCalled();
+        expect(record).not.toHaveBeenCalled();
+
+        const xhr = new scope.XMLHttpRequest();
+        calls = 0;
+        expect(() => xhr.open('GET', flaky as never)).toThrow('not yet');
+        expect(calls).toBe(1);
     });
 
     it('keeps the earlier request when open() throws', () => {

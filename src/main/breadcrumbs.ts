@@ -212,6 +212,8 @@ export class BreadcrumbRecorder {
         const latest = lane.at(-1);
         if (latest && sameContent(latest, fitted)) {
             latest.repeat += 1;
+            // Renderer times can arrive out of order: keep the earliest and the latest.
+            latest.timeMs = Math.min(latest.timeMs, timeMs);
             latest.lastTimeMs = Math.max(latest.lastTimeMs, timeMs);
             // An occurrence that lost content leaves the folded entry marked.
             if (fitted.truncated) {
