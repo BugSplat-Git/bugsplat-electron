@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
-import { createRecorder } from '../../src/replay';
+import { blockSelector, createRecorder } from '../../src/replay';
 
 type Emit = (event: { type: number; data?: unknown; timestamp: number }) => void;
 
@@ -123,6 +123,17 @@ describe('replay recorder', () => {
         expect(checkouts.size).toBe(1);
         recorder.stop();
         expect(checkouts.size).toBe(0);
+    });
+
+    it('blocks radio buttons and checkboxes when masking inputs, keeping the app selector', () => {
+        const base = { checkoutEveryMs: 15000, recordCanvas: false } as never as Parameters<
+            typeof blockSelector
+        >[0];
+        expect(blockSelector({ ...base, maskAllInputs: false })).toBeUndefined();
+        expect(blockSelector({ ...base, maskAllInputs: false, blockSelector: '.x' })).toBe('.x');
+        expect(blockSelector({ ...base, maskAllInputs: true, blockSelector: '.x' })).toBe(
+            '.x, input[type="radio" i], input[type="checkbox" i]',
+        );
     });
 
     it('stops recording and drops what it has not sent', () => {

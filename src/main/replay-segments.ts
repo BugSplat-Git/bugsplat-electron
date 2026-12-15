@@ -272,7 +272,11 @@ export function parseManifest(text: string): ReplayManifest | null {
 }
 
 export interface ReadReplayOptions {
-    /** Attach nothing unless the newest segment was last written within this window (ms since epoch). */
+    /**
+     * Attach nothing unless the newest segment was last written within this window (ms since
+     * epoch). The start is moved back by the recording's checkout interval: an idle page writes
+     * only at checkouts, so its newest segment can be that much older.
+     */
     newestBetween?: [number, number];
 }
 
@@ -311,7 +315,8 @@ export async function readReplayDirectory(
         if (options.newestBetween) {
             const written = (await fs.stat(join(directory, newest.file))).mtimeMs;
             const [from, to] = options.newestBetween;
-            if (written < from || written > to) {
+            const idle = Number.isFinite(manifest.checkoutEveryMs) ? manifest.checkoutEveryMs : 0;
+            if (written < from - idle || written > to) {
                 return [];
             }
         }

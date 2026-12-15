@@ -196,9 +196,17 @@ describe('replay files on disk', () => {
                 })
             ).length,
         ).toBe(2);
+        // Up to one checkout interval (15 s here) older still counts: an idle page.
+        expect(
+            (
+                await readReplayDirectory(directory, {
+                    newestBetween: [written + 14_000, written + 20_000],
+                })
+            ).length,
+        ).toBe(2);
         expect(
             await readReplayDirectory(directory, {
-                newestBetween: [written + 1000, written + 2000],
+                newestBetween: [written + 16_000, written + 20_000],
             }),
         ).toEqual([]);
         expect(await readReplayDirectory(join(directory, 'missing'))).toEqual([]);
