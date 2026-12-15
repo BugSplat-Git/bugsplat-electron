@@ -605,7 +605,8 @@ export class NativeUploader {
             headers['content-encoding'] = 'gzip';
         }
         const url = uploadUrl(this.deps.submitUrl, info.parameters);
-        const delays = [0, ...NATIVE_UPLOAD_LIMITS.retryDelaysMs];
+        // rateLimit allows one attempt an hour, so no retries within this run.
+        const delays = this.deps.rateLimit ? [0] : [0, ...NATIVE_UPLOAD_LIMITS.retryDelaysMs];
         for (const delay of delays) {
             if (delay) {
                 await this.sleep(delay);

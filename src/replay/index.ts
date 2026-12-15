@@ -105,7 +105,14 @@ const stars = (text: string): string => '*'.repeat(text.length);
 function maskInitialValues(node: SerializedNode, masked: Record<string, boolean>): void {
     if (node.type === ELEMENT_NODE && node.attributes) {
         const tag = node.tagName?.toLowerCase() ?? '';
-        const type = tag === 'input' ? inputType(node.attributes.type) : undefined;
+        // rrweb marks an input that was a password field before its type changed (a "show
+        // password" toggle) and keeps treating it as one, as must this.
+        const type =
+            tag === 'input'
+                ? node.attributes['data-rr-is-password'] !== undefined
+                    ? 'password'
+                    : inputType(node.attributes.type)
+                : undefined;
         if (masked[tag] || (type && masked[type])) {
             const { value } = node.attributes;
             if (typeof value === 'string') {
