@@ -1,0 +1,67 @@
+// @vitest-environment happy-dom
+import { record } from 'rrweb';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createRecorder } from '../../src/replay';
+
+// happy-dom declares DOMTokenList without defining it; rrweb's polyfill reads its prototype.
+const globals = window as unknown as Record<string, unknown>;
+if (!globals.DOMTokenList) {
+    globals.DOMTokenList = class {};
+}
+
+function recordPage(maskAllInputs: boolean) {
+    const lines: string[] = [];
+    const recorder = createRecorder(
+        {
+            checkoutEveryMs: 15000,
+            maskAllInputs,
+            blockClass: 'private',
+            recordCanvas: false,
+            inlineImages: false,
+            collectFonts: false,
+        },
+        {
+            send: (sent) => lines.push(...sent),
+            record,
+            setTimeout: () => undefined,
+            clearTimeout: () => undefined,
+        },
+    );
+    recorder.start();
+    return { lines, recorder };
+}
+
+describe('replay masking with rrweb', () => {
+    afterEach(() => {
+        document.body.innerHTML = '';
+    });
+
+    it('masks the prefilled value of a control whose live value was cleared', async () => {
+        document.body.innerHTML =
+            '<input id="a" value="prefilled-secret"><textarea id="b">textarea-secret</textarea>';
+        (document.getElementById('a') as HTMLInputElement).value = '';
+        (document.getElementById('b') as HTMLTextAreaElement).value = '';
+        const { lines, recorder } = recordPage(true);
+        // Added later: serialized as a mutation, not in the full snapshot.
+        const added = document.createElement('input');
+        added.setAttribute('value', 'added-secret');
+        added.value = '';
+        document.body.appendChild(added);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        recorder.stop();
+        const recorded = lines.join('\n');
+        expect(recorded).toContain('"type":2');
+        expect(recorded).not.toContain('prefilled-secret');
+        expect(recorded).not.toContain('textarea-secret');
+        expect(recorded).not.toContain('added-secret');
+        expect(recorded).toContain('*'.repeat('prefilled-secret'.length));
+    });
+
+    it('leaves values alone when inputs are not masked', () => {
+        document.body.innerHTML = '<input value="visible">';
+        (document.querySelector('input') as HTMLInputElement).value = '';
+        const { lines, recorder } = recordPage(false);
+        recorder.stop();
+        expect(lines.join('\n')).toContain('visible');
+    });
+});

@@ -58,6 +58,57 @@ export function blockSelector(config: ReplayRecordConfig): string | undefined {
 
 type RecordedEvent = { type: number; data?: unknown };
 
+interface SerializedNode {
+    type: number;
+    tagName?: string;
+    attributes?: Record<string, unknown>;
+    textContent?: string;
+    childNodes?: SerializedNode[];
+}
+
+const ELEMENT_NODE = 2;
+const TEXT_NODE = 3;
+const MUTATION = 0;
+const stars = (text: string): string => '*'.repeat(text.length);
+
+/**
+ * rrweb masks a control's live value, but when that value is empty it keeps the `value`
+ * attribute (and a textarea's text) the page was loaded with, unmasked. Mask those too.
+ */
+function maskInitialValues(node: SerializedNode, masked: Record<string, boolean>): void {
+    if (node.type === ELEMENT_NODE && node.attributes) {
+        const tag = node.tagName?.toLowerCase() ?? '';
+        const type =
+            tag === 'input' ? String(node.attributes.type ?? 'text').toLowerCase() : undefined;
+        if (masked[tag] || (type && masked[type])) {
+            const { value } = node.attributes;
+            if (typeof value === 'string') {
+                node.attributes.value = stars(value);
+            }
+            if (tag === 'textarea') {
+                for (const child of node.childNodes ?? []) {
+                    if (child.type === TEXT_NODE && child.textContent) {
+                        child.textContent = stars(child.textContent);
+                    }
+                }
+            }
+        }
+    }
+    node.childNodes?.forEach((child) => maskInitialValues(child, masked));
+}
+
+/** @internal Exposed for tests. */
+export function maskSerializedInputs(event: RecordedEvent, masked: Record<string, boolean>): void {
+    const data = event.data as
+        | { node?: SerializedNode; source?: number; adds?: Array<{ node?: SerializedNode }> }
+        | undefined;
+    if (event.type === FULL_SNAPSHOT && data?.node) {
+        maskInitialValues(data.node, masked);
+    } else if (event.type === INCREMENTAL_SNAPSHOT && data?.source === MUTATION) {
+        data.adds?.forEach((add) => add.node && maskInitialValues(add.node, masked));
+    }
+}
+
 // Clicks and typing go out at once: they are often the last thing before a crash.
 function endsInteraction(event: RecordedEvent): boolean {
     if (event.type !== INCREMENTAL_SNAPSHOT) {
@@ -83,6 +134,9 @@ export function createRecorder(config: ReplayRecordConfig, deps: ReplayRecorderD
     let buffer: string[] = [];
     let scheduled = false;
     let checkout: unknown;
+    const maskInputOptions: Record<string, boolean> = config.maskAllInputs
+        ? MASK_ALL_INPUTS
+        : { password: true };
 
     // rrweb checks checkoutEveryNms only when it emits an event, so an idle page would keep
     // one old segment forever. Each checkout restarts this timer, which takes one when idle.
@@ -116,6 +170,7 @@ export function createRecorder(config: ReplayRecordConfig, deps: ReplayRecorderD
                         flush();
                         scheduleCheckout();
                     }
+                    maskSerializedInputs(event, maskInputOptions);
                     buffer.push(JSON.stringify(event));
                     if (event.type === FULL_SNAPSHOT || endsInteraction(event)) {
                         flush();
@@ -125,7 +180,7 @@ export function createRecorder(config: ReplayRecordConfig, deps: ReplayRecorderD
                     }
                 },
                 checkoutEveryNms: config.checkoutEveryMs,
-                maskInputOptions: config.maskAllInputs ? MASK_ALL_INPUTS : { password: true },
+                maskInputOptions,
                 maskTextSelector: config.maskTextSelector,
                 maskTextClass: config.maskTextClass,
                 blockSelector: blockSelector(config),
