@@ -543,7 +543,11 @@ describe("a hang report posted at the next launch carries the hung run's recordi
         },
     };
 
-    async function scenario(pendingOffsetMs: number, sameRun = true) {
+    async function scenario(
+        pendingOffsetMs: number,
+        sameRun = true,
+        postedFrom: 'pending' | 'next-launch' = 'next-launch',
+    ) {
         const test = createTestClient();
         const root = tempDir();
         const hung = controller(undefined, root);
@@ -578,7 +582,7 @@ describe("a hang report posted at the next launch carries the hung run's recordi
         next.prepareDirectory();
         test.client.replay = next;
         test.client.runs = runs;
-        expect(await postPendingHang(test.client, pendingPath, 'next-launch', test.logger)).toBe(1);
+        expect(await postPendingHang(test.client, pendingPath, postedFrom, test.logger)).toBe(1);
         return [...test.lastBody().keys()].filter((key) => key.startsWith('bugsplat-replay'));
     }
 
@@ -588,6 +592,11 @@ describe("a hang report posted at the next launch carries the hung run's recordi
 
     it('attaches nothing when that recording stopped long before the hang was saved', async () => {
         expect(await scenario(24 * 3600 * 1000)).toEqual([]);
+    });
+
+    it("attaches the hung run's recording, not its own, when another instance posts it", async () => {
+        // The instance that recovers first claims the shared pending file of a hung one.
+        expect(await scenario(5000, true, 'pending')).toEqual([REPLAY_MANIFEST, SEG0]);
     });
 
     it('attaches nothing when another run recorded it', async () => {
