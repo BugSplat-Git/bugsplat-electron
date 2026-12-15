@@ -68,12 +68,19 @@ function exclusiveFlags(platform: NodeJS.Platform): number | null {
     return null;
 }
 
-/** Linux: the process start time (clock ticks since boot), so a reused pid isn't taken as alive. */
+/**
+ * Linux: the process start time (clock ticks since boot), so a reused pid isn't taken as alive;
+ * `''` for a process that has exited but not been reaped yet (zombie), null when unknown.
+ */
 function linuxStartTime(pid: number): string | null {
     try {
         const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
         // The command name (field 2) can contain spaces; fields after it are fixed.
-        return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? null;
+        const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+        if (fields[0] === 'Z' || fields[0] === 'X' || fields[0] === 'x') {
+            return '';
+        }
+        return fields[19] ?? null;
     } catch {
         return null;
     }
@@ -142,6 +149,9 @@ export function osRunLiveness(platform: NodeJS.Platform = process.platform): Run
                 return false;
             }
             const start = linuxStartTime(pid);
+            if (start === '') {
+                return false;
+            }
             if (start !== null && typeof owner.start === 'string') {
                 return start === owner.start;
             }

@@ -66,8 +66,8 @@ let claims = 0;
 export const PENDING_REPLAY_WINDOW_MS = 120_000;
 
 /**
- * At the next launch, the recording the hung run left in its run directory, if it was last
- * written shortly before the pending file.
+ * The recording the hung run left in its run directory (read at the next launch, or by another
+ * instance sharing userData), if it was last written shortly before the pending file.
  */
 async function previousRunReplay(
     client: BugSplatElectron,
@@ -133,10 +133,12 @@ export async function postPendingHang(
                 continue;
             }
             const { report, session } = pending;
+            // The current recording only goes with this run's own report: instances sharing
+            // userData share the pending file, so it may be another run's.
             const replay =
-                postedFrom === 'next-launch'
-                    ? await previousRunReplay(client, claim, session.replayRunId)
-                    : undefined;
+                postedFrom === 'pending' && session.replayRunId === client.replay?.runId
+                    ? undefined
+                    : await previousRunReplay(client, claim, session.replayRunId);
             await client.report({
                 kind: 'crash',
                 origin: 'main.unresponsive',
