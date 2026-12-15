@@ -67,6 +67,8 @@ export interface WatchdogConfig {
     pendingPath: string;
     /** Replay directory; the worker attaches the recording while main is stuck. */
     replayDirectory?: string;
+    /** `ReplayController.runId`, saved with a pending report to match the recording later. */
+    replayRunId?: string;
 }
 
 /** A hang the worker found, ready to post. */
@@ -264,6 +266,8 @@ export interface HangSession {
     application: string;
     version: string;
     identity: IdentitySnapshot;
+    /** The run whose recording may be attached at the next launch. */
+    replayRunId?: string;
 }
 
 export interface PendingHang {
@@ -316,6 +320,7 @@ export function parsePendingHang(text: string): PendingHang | null {
                 application: session.application,
                 version: session.version,
                 identity: session.identity,
+                ...(isString(session.replayRunId) ? { replayRunId: session.replayRunId } : {}),
             },
         };
     } catch {

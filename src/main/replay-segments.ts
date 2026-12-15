@@ -26,6 +26,8 @@ export interface ReplayManifest {
     height: number;
     files: string[];
     truncated?: string[];
+    /** The run that recorded it, so a report saved for the next launch never gets another run's. */
+    runId?: string;
 }
 
 export interface SegmentWriterOptions {
@@ -34,6 +36,7 @@ export interface SegmentWriterOptions {
     checkoutEveryMs: number;
     maxSegmentBytes: number;
     logger: Logger;
+    runId?: string;
 }
 
 type Slot = 0 | 1;
@@ -184,6 +187,7 @@ export class SegmentWriter {
             height: this.height,
             files,
             ...(truncated.length ? { truncated } : {}),
+            ...(this.options.runId ? { runId: this.options.runId } : {}),
         };
     }
 
@@ -276,6 +280,8 @@ export interface ReadReplayOptions {
      * only at checkouts, so its newest segment can be that much older.
      */
     newestBetween?: [number, number];
+    /** Attach nothing unless the manifest was written by this run. */
+    runId?: string;
 }
 
 /** Read a replay directory into attachments. Never throws; `[]` when there is nothing usable. */
@@ -285,7 +291,7 @@ export async function readReplayDirectory(
 ): Promise<BugSplatAttachment[]> {
     try {
         const manifest = parseManifest(await fs.readFile(join(directory, REPLAY_MANIFEST), 'utf8'));
-        if (!manifest) {
+        if (!manifest || (options.runId !== undefined && manifest.runId !== options.runId)) {
             return [];
         }
         // Another process (the hang watchdog) can read while a slot is being reused, so
@@ -322,7 +328,7 @@ export async function readReplayDirectory(
         const truncated = Array.isArray(manifest.truncated)
             ? manifest.truncated.filter((file) => files.includes(file))
             : [];
-        const { truncated: _truncated, ...rest } = manifest;
+        const { truncated: _truncated, runId: _runId, ...rest } = manifest;
         const attached: ReplayManifest = {
             ...rest,
             width: newest.start.width,
