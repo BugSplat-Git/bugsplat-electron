@@ -56,6 +56,32 @@ export function blockSelector(config: ReplayRecordConfig): string | undefined {
     return selectors.filter(Boolean).join(', ') || undefined;
 }
 
+/**
+ * rrweb records later edits to a textarea's text node as text mutations, which input masking
+ * does not cover, so masked textareas are also text-masked.
+ * @internal Exposed for tests.
+ */
+export function maskTextSelector(config: ReplayRecordConfig): string | undefined {
+    const selectors = [config.maskTextSelector, config.maskAllInputs ? 'textarea' : undefined];
+    return selectors.filter(Boolean).join(', ') || undefined;
+}
+
+// Input types the browser knows. A missing, empty or unknown type makes a text input.
+const INPUT_TYPES = new Set([
+    ...Object.keys(MASK_ALL_INPUTS).filter((key) => key !== 'textarea' && key !== 'select'),
+    'button',
+    'checkbox',
+    'image',
+    'radio',
+    'reset',
+    'submit',
+]);
+
+function inputType(type: unknown): string {
+    const value = String(type ?? '').toLowerCase();
+    return INPUT_TYPES.has(value) ? value : 'text';
+}
+
 type RecordedEvent = { type: number; data?: unknown };
 
 interface SerializedNode {
@@ -78,8 +104,7 @@ const stars = (text: string): string => '*'.repeat(text.length);
 function maskInitialValues(node: SerializedNode, masked: Record<string, boolean>): void {
     if (node.type === ELEMENT_NODE && node.attributes) {
         const tag = node.tagName?.toLowerCase() ?? '';
-        const type =
-            tag === 'input' ? String(node.attributes.type ?? 'text').toLowerCase() : undefined;
+        const type = tag === 'input' ? inputType(node.attributes.type) : undefined;
         if (masked[tag] || (type && masked[type])) {
             const { value } = node.attributes;
             if (typeof value === 'string') {
@@ -181,7 +206,7 @@ export function createRecorder(config: ReplayRecordConfig, deps: ReplayRecorderD
                 },
                 checkoutEveryNms: config.checkoutEveryMs,
                 maskInputOptions,
-                maskTextSelector: config.maskTextSelector,
+                maskTextSelector: maskTextSelector(config),
                 maskTextClass: config.maskTextClass,
                 blockSelector: blockSelector(config),
                 blockClass: config.blockClass,

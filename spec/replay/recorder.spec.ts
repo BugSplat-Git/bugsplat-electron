@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
-import { blockSelector, createRecorder } from '../../src/replay';
+import { blockSelector, createRecorder, maskTextSelector } from '../../src/replay';
 
 type Emit = (event: { type: number; data?: unknown; timestamp: number }) => void;
 
@@ -65,6 +65,7 @@ describe('replay recorder', () => {
                 hidden: true,
                 file: true,
             }),
+            maskTextSelector: 'textarea',
             blockClass: 'private',
             recordCanvas: false,
             inlineStylesheet: true,
@@ -138,6 +139,19 @@ describe('replay recorder', () => {
         expect(blockSelector({ ...base, maskAllInputs: false, blockSelector: '.x' })).toBe('.x');
         expect(blockSelector({ ...base, maskAllInputs: true, blockSelector: '.x' })).toBe(
             '.x, input[type="radio" i], input[type="checkbox" i]',
+        );
+    });
+
+    it('text-masks textareas when masking inputs, keeping the app selector', () => {
+        const base = { checkoutEveryMs: 15000, recordCanvas: false } as never as Parameters<
+            typeof maskTextSelector
+        >[0];
+        expect(maskTextSelector({ ...base, maskAllInputs: false })).toBeUndefined();
+        expect(maskTextSelector({ ...base, maskAllInputs: false, maskTextSelector: '.x' })).toBe(
+            '.x',
+        );
+        expect(maskTextSelector({ ...base, maskAllInputs: true, maskTextSelector: '.x' })).toBe(
+            '.x, textarea',
         );
     });
 
