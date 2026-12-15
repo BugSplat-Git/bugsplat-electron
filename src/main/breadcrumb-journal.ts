@@ -32,7 +32,15 @@ interface JournalHeader extends BreadcrumbSession {
     format: typeof JOURNAL_FORMAT;
     version: 1;
     generation: number;
+    clockOffsetMs?: number;
 }
+
+/**
+ * Each journal line carries the wall clock minus the session clock when it was written, so a
+ * cutoff taken from the wall clock (a dump's modification time) can be compared with entry
+ * times after the wall clock was changed mid-session.
+ */
+type JournalLine = BreadcrumbEntry & { clockOffsetMs?: number };
 
 /** Keep the newest entries of each kind within the caps, ordered for a reader. */
 export function capAndOrder(entries: Iterable<BreadcrumbEntry>): BreadcrumbEntry[] {
@@ -108,6 +116,8 @@ export interface BreadcrumbJournalOptions {
     snapshot: () => BreadcrumbEntry[];
     /** Lines per file before the other file is started with a snapshot. */
     maxLines?: number;
+    /** The wall clock minus the session clock, now. */
+    clockOffsetMs?: () => number;
 }
 
 /**
@@ -139,7 +149,8 @@ export class BreadcrumbJournal {
     }
 
     write(entry: BreadcrumbEntry): void {
-        this.pending.push(`${JSON.stringify(entry)}\n`);
+        const line: JournalLine = { ...entry, clockOffsetMs: this.clockOffset() };
+        this.pending.push(`${JSON.stringify(line)}\n`);
         if (!this.scheduled) {
             this.scheduled = true;
             setImmediate(() => this.drain());
@@ -168,6 +179,14 @@ export class BreadcrumbJournal {
         this.enqueue(() => fs.appendFile(path, text));
     }
 
+    private clockOffset(): number | undefined {
+        try {
+            return this.options.clockOffsetMs?.();
+        } catch {
+            return undefined;
+        }
+    }
+
     private rotate(): void {
         this.pending = [];
         if (this.generation > 0) {
@@ -179,6 +198,7 @@ export class BreadcrumbJournal {
             version: 1,
             generation: this.generation,
             ...this.options.session,
+            clockOffsetMs: this.clockOffset(),
         };
         this.generation += 1;
         const entries = this.options.snapshot();
@@ -224,7 +244,10 @@ function isEntry(value: unknown): value is BreadcrumbEntry {
 }
 
 export interface ReadBreadcrumbsOptions {
-    /** Only entries that started by this time (Unix ms), and nothing from a session that started after it. */
+    /**
+     * Only entries that started by this wall-clock time (Unix ms), and nothing from a session
+     * that started after it. It is compared through the latest clock offset the session wrote.
+     */
     until?: number;
 }
 
@@ -250,13 +273,13 @@ export async function readBreadcrumbDirectory(
     directory: string,
     options: ReadBreadcrumbsOptions = {},
 ): Promise<BugSplatAttachment[]> {
-    const files: Array<{ header: JournalHeader; lines: string[] }> = [];
+    const files: Array<{ header: JournalHeader; lines: unknown[] }> = [];
     for (const name of JOURNAL_FILES) {
         const text = await fs.readFile(join(directory, name), 'utf8').catch(() => '');
         const lines = text.split('\n');
         const header = parseLine(lines[0]) as JournalHeader | null;
         if (header?.format === JOURNAL_FORMAT && header.version === 1) {
-            files.push({ header, lines: lines.slice(1) });
+            files.push({ header, lines: lines.slice(1).map(parseLine) });
         }
     }
     if (!files.length) {
@@ -267,17 +290,26 @@ export async function readBreadcrumbDirectory(
     if (files.some((file) => file.header.sessionStartMs !== session.sessionStartMs)) {
         files.splice(0, files.length - 1);
     }
-    if (options.until !== undefined && session.sessionStartMs > options.until) {
+    // The cutoff in session-clock terms, through the offset the session wrote last.
+    let offset = 0;
+    for (const file of files) {
+        for (const line of [file.header, ...file.lines]) {
+            const value = (line as { clockOffsetMs?: unknown } | null)?.clockOffsetMs;
+            if (typeof value === 'number' && Number.isFinite(value)) {
+                offset = value;
+            }
+        }
+    }
+    const until = options.until === undefined ? undefined : options.until - offset;
+    if (until !== undefined && session.sessionStartMs > until) {
         return [];
     }
-    const { until } = options;
     const merged = new Map<string, BreadcrumbEntry>();
     // Revisions of a repeated entry that run past the cutoff: only its first occurrence is known
     // to be before it, so that is all such an entry keeps when no earlier revision survived.
     const spanning = new Map<string, BreadcrumbEntry>();
     for (const file of files) {
-        for (const line of file.lines) {
-            const entry = parseLine(line);
+        for (const entry of file.lines) {
             if (!isEntry(entry)) {
                 continue;
             }

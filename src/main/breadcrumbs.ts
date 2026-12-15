@@ -48,7 +48,10 @@ export class BreadcrumbRecorder {
     /** @internal Stops the automatic sources. */
     stopSources: (() => void) | null = null;
 
-    constructor(private readonly now: () => number = sessionNowMs) {}
+    constructor(
+        private readonly now: () => number = sessionNowMs,
+        private readonly wallNow: () => number = Date.now,
+    ) {}
 
     get session(): BreadcrumbSession {
         return { sdkVersion: this.sdkVersion, sessionStartMs: sessionStartMs() };
@@ -128,6 +131,7 @@ export class BreadcrumbRecorder {
                 session: this.session,
                 logger: context.logger,
                 snapshot: () => this.entries(),
+                clockOffsetMs: () => this.wallNow() - this.now(),
             });
             this.journal.start();
         }
@@ -173,10 +177,13 @@ export class BreadcrumbRecorder {
         if (result === null || (result as unknown) === false) {
             return null;
         }
-        if (!result || typeof result !== 'object') {
-            return fitBreadcrumb(candidate.message, candidate);
+        const chosen = !result || typeof result !== 'object' ? candidate : result;
+        const fitted = fitBreadcrumb(chosen.message, chosen);
+        // The hook saw the entry already shortened, so refitting it can't tell it was.
+        if (entry.truncated) {
+            fitted.truncated = true;
         }
-        return fitBreadcrumb(result.message, result);
+        return fitted;
     }
 
     private commit(

@@ -42,6 +42,28 @@ export function requestBreadcrumb(
     return { message, level: 'error', data: { error: outcome.error, api } };
 }
 
+/**
+ * Captures the signal a `fetch(input, init)` call can be canceled with. The returned check says
+ * whether it was: a request canceled with any reason, not only an `AbortError`, is not a
+ * failure. Neither throws.
+ */
+export function fetchAborted(input: unknown, init: unknown): () => boolean {
+    let signal: { aborted?: unknown } | undefined;
+    try {
+        signal = ((init as { signal?: unknown } | null | undefined)?.signal ??
+            (input as { signal?: unknown } | null | undefined)?.signal) as typeof signal;
+    } catch {
+        signal = undefined;
+    }
+    return () => {
+        try {
+            return signal?.aborted === true;
+        } catch {
+            return false;
+        }
+    };
+}
+
 /** The error name or message of a failed request, as recorded. Never throws. */
 export function requestError(error: unknown): string {
     try {

@@ -60,6 +60,37 @@ const parameters = {
     plan: 'pro',
 };
 
+function writeJournal(directory: string, sessionStartMs: number) {
+    mkdirSync(directory, { recursive: true });
+    const entry = (seq: number, timeMs: number) =>
+        JSON.stringify({
+            kind: 'breadcrumb',
+            seq,
+            timeMs,
+            lastTimeMs: timeMs,
+            repeat: 1,
+            level: 'info',
+            category: 'ui',
+            message: `step ${seq}`,
+        });
+    writeFileSync(
+        join(directory, 'breadcrumbs-0.ndjson'),
+        [
+            JSON.stringify({
+                kind: 'header',
+                format: 'bugsplat-breadcrumbs-journal',
+                version: 1,
+                generation: 0,
+                sdkVersion: '1.2.3',
+                sessionStartMs,
+            }),
+            entry(1, NOW - 600_000),
+            entry(2, NOW - 30_000),
+            '',
+        ].join('\n'),
+    );
+}
+
 interface Posted {
     url: string;
     fields: Record<string, string>;
@@ -279,36 +310,6 @@ describe('NativeUploader', () => {
     });
 
     it("sends a dump from the last run with that run's breadcrumbs up to the crash", async () => {
-        const writeJournal = (directory: string, sessionStartMs: number) => {
-            mkdirSync(directory, { recursive: true });
-            const entry = (seq: number, timeMs: number) =>
-                JSON.stringify({
-                    kind: 'breadcrumb',
-                    seq,
-                    timeMs,
-                    lastTimeMs: timeMs,
-                    repeat: 1,
-                    level: 'info',
-                    category: 'ui',
-                    message: `step ${seq}`,
-                });
-            writeFileSync(
-                join(directory, 'breadcrumbs-0.ndjson'),
-                [
-                    JSON.stringify({
-                        kind: 'header',
-                        format: 'bugsplat-breadcrumbs-journal',
-                        version: 1,
-                        generation: 0,
-                        sdkVersion: '1.2.3',
-                        sessionStartMs,
-                    }),
-                    entry(1, NOW - 600_000),
-                    entry(2, NOW - 30_000),
-                    '',
-                ].join('\n'),
-            );
-        };
         const test = setup({ replay: false });
         test.addDump(1, 60_000);
         writeJournal(test.breadcrumbsPrevious, NOW - 3_600_000);
@@ -321,6 +322,27 @@ describe('NativeUploader', () => {
         writeJournal(later.breadcrumbsPrevious, NOW - 50_000);
         await later.uploader().uploadEarlierDumps();
         expect(Object.keys(later.posted[0].files)).toEqual(['upload_file_minidump']);
+    });
+
+    it('never combines a recording and breadcrumbs left by different runs', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        // An older run recorded; the run that crashed had replay off and breadcrumbs on.
+        test.writePrevious(7_200_000);
+        writeJournal(test.breadcrumbsPrevious, NOW - 3_600_000);
+        await test.uploader().uploadEarlierDumps();
+        expect(Object.keys(test.posted[0].files).sort()).toEqual(
+            [BREADCRUMBS_FILE, 'upload_file_minidump'].sort(),
+        );
+
+        const same = setup();
+        same.addDump(1, 60_000);
+        same.writePrevious(3_600_000);
+        writeJournal(same.breadcrumbsPrevious, NOW - 3_600_000);
+        await same.uploader().uploadEarlierDumps();
+        expect(Object.keys(same.posted[0].files).sort()).toEqual(
+            [BREADCRUMBS_FILE, REPLAY_MANIFEST, SEGMENT_FILES[0], 'upload_file_minidump'].sort(),
+        );
     });
 
     it("keeps the run's recording with its dump until a later launch sends it", async () => {

@@ -22,7 +22,12 @@ import {
     defaultBreadcrumbSourceDeps,
     installBreadcrumbSources,
 } from './signals/breadcrumb-sources';
-import { installReplay, replayPreloadPath } from './replay';
+import {
+    defaultReplayDirectories,
+    installReplay,
+    removeReplayDirectories,
+    replayPreloadPath,
+} from './replay';
 import { createFetch } from './transport';
 
 /** Setup steps run by `init()` after the native reporter and main-process handlers. */
@@ -112,6 +117,11 @@ export function defaultSteps(): InitStep[] {
             name: 'replay',
             run: ({ client, options, logger }) => {
                 if (!options.replay || !client.enabled) {
+                    // An earlier run's recording must not be taken for this run's at the next
+                    // launch, as with breadcrumbs.
+                    if (client.enabled) {
+                        removeReplayDirectories(defaultReplayDirectories(), logger);
+                    }
                     return;
                 }
                 const trustSender = options.trustSender ?? trustTopLevelFrames;

@@ -337,9 +337,12 @@ export function installBreadcrumbSources(
             }
             const wrapped = function (this: unknown, ...args: unknown[]): void {
                 original.apply(this, args);
-                if (!stopped && !isSdkLine(args[0])) {
-                    recorder.add('log', format(...args), { category: 'main', level });
-                }
+                // Formatting runs the arguments' inspect hooks again: never let it throw here.
+                safe(() => {
+                    if (!stopped && !isSdkLine(args[0])) {
+                        recorder.add('log', format(...args), { category: 'main', level });
+                    }
+                });
             };
             target[method] = wrapped;
             disposers.push(() => {

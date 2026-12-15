@@ -4,8 +4,20 @@ import { installNetworkBreadcrumbs } from '../../src/renderer/network';
 
 class FakeXhr extends EventTarget {
     status = 0;
-    open(_method: string, _url: string): void {}
+    readyState = 0;
+    open(_method: string, _url: string): void {
+        this.status = 0;
+        this.readyState = 1;
+    }
     send(): void {}
+    /** Finish the request as a browser does: DONE, then the failure event, load, loadend. */
+    finish(status: number, failure?: string): void {
+        this.status = status;
+        this.readyState = 4;
+        this.dispatchEvent(new Event('readystatechange'));
+        this.dispatchEvent(new Event(failure ?? 'load'));
+        this.dispatchEvent(new Event('loadend'));
+    }
 }
 
 function fakeScope() {
@@ -72,17 +84,16 @@ describe('installNetworkBreadcrumbs', () => {
         const xhr = new scope.XMLHttpRequest();
         xhr.open('GET', 'https://api.test/orders?id=2');
         xhr.send();
-        xhr.status = 500;
-        xhr.dispatchEvent(new Event('loadend'));
+        xhr.finish(500);
         xhr.open('GET', 'https://api.test/orders');
         xhr.send();
-        xhr.status = 0;
-        xhr.dispatchEvent(new Event('error'));
-        xhr.dispatchEvent(new Event('loadend'));
+        xhr.finish(0, 'error');
         xhr.open('GET', 'https://api.test/orders');
         xhr.send();
-        xhr.dispatchEvent(new Event('abort'));
-        xhr.dispatchEvent(new Event('loadend'));
+        xhr.finish(0, 'abort');
+        xhr.open('GET', 'https://api.test/orders');
+        xhr.send();
+        xhr.finish(200);
         expect(record.mock.calls.map(([crumb]) => [crumb.level, crumb.data])).toEqual([
             ['error', { status: 500, api: 'xhr' }],
             ['error', { error: 'Network error', api: 'xhr' }],
@@ -91,6 +102,44 @@ describe('installNetworkBreadcrumbs', () => {
         expect(scope.fetch).toBe(fetch);
         expect(scope.XMLHttpRequest.prototype.open).toBe(open);
         expect(scope.XMLHttpRequest.prototype.send).toBe(send);
+    });
+
+    it('records an XMLHttpRequest the page reuses from its load or loadend handlers', () => {
+        const scope = fakeScope();
+        const record = vi.fn();
+        installNetworkBreadcrumbs(scope as never, record);
+        const xhr = new scope.XMLHttpRequest();
+        let reuses = 0;
+        // Registered before send(), so these run before the SDK's listeners.
+        const reuse = () => {
+            if (reuses++ < 2) {
+                xhr.open('GET', `https://api.test/next-${reuses}`);
+                xhr.send();
+            }
+        };
+        xhr.addEventListener('load', reuse);
+        xhr.addEventListener('loadend', reuse);
+        xhr.open('GET', 'https://api.test/first');
+        xhr.send();
+        xhr.finish(503);
+        expect(record.mock.calls.map(([crumb]) => [crumb.message, crumb.data])).toEqual([
+            ['Request failed: GET https://api.test/first', { status: 503, api: 'xhr' }],
+        ]);
+    });
+
+    it('does not record a fetch canceled with a reason of its own', async () => {
+        const scope = fakeScope();
+        scope.fetch.mockImplementationOnce(async (_input, init) => {
+            throw (init as { signal: AbortSignal }).signal.reason;
+        });
+        const record = vi.fn();
+        installNetworkBreadcrumbs(scope as never, record);
+        const controller = new AbortController();
+        controller.abort(new Error('Route changed'));
+        await expect(
+            scope.fetch('https://api.test/orders', { signal: controller.signal }),
+        ).rejects.toThrow('Route changed');
+        expect(record).not.toHaveBeenCalled();
     });
 
     it('installs once per page and never throws into it', async () => {

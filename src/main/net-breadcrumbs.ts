@@ -1,4 +1,5 @@
 import {
+    fetchAborted,
     requestBreadcrumb,
     requestError,
     type RequestBreadcrumb,
@@ -113,6 +114,7 @@ export function wrapNet(net: NetLike, record: (crumb: RequestBreadcrumb) => void
                 if (sdkDepth > 0 || !(result instanceof Promise)) {
                     return result;
                 }
+                const aborted = fetchAborted(args[0], args[1]);
                 let target: { method?: string; url: string };
                 try {
                     target = fetchTarget(args[0], args[1]);
@@ -128,7 +130,9 @@ export function wrapNet(net: NetLike, record: (crumb: RequestBreadcrumb) => void
                         return response;
                     },
                     (error: unknown) => {
-                        note(target, { error: requestError(error) }, 'net.fetch');
+                        if (!aborted()) {
+                            note(target, { error: requestError(error) }, 'net.fetch');
+                        }
                         throw error;
                     },
                 );

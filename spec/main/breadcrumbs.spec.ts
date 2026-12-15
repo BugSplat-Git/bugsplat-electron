@@ -31,10 +31,17 @@ function read(attachments: BugSplatAttachment[]) {
     return { header: lines[0], entries: lines.slice(1) };
 }
 
-function recorder(options: Partial<ResolvedBreadcrumbOptions> = {}, directory?: string) {
+function recorder(
+    options: Partial<ResolvedBreadcrumbOptions> = {},
+    directory?: string,
+    wallOffsetMs = () => 0,
+) {
     const base = sessionStartMs() + 1000;
     let now = base;
-    const crumbs = new BreadcrumbRecorder(() => now);
+    const crumbs = new BreadcrumbRecorder(
+        () => now,
+        () => now + wallOffsetMs(),
+    );
     const configure = () =>
         crumbs.configure(
             { ...(resolveBreadcrumbs(true) as ResolvedBreadcrumbOptions), ...options },
@@ -114,6 +121,19 @@ describe('BreadcrumbRecorder', () => {
         expect(beforeAdd).toHaveBeenCalledWith(
             expect.objectContaining({ kind: 'log', level: 'error', category: 'default' }),
         );
+    });
+
+    it('keeps an entry marked truncated through a beforeAdd that passes it on', () => {
+        const { crumbs, configure } = recorder({ beforeAdd: (b) => b });
+        configure();
+        crumbs.add('breadcrumb', 'x'.repeat(10_000));
+        crumbs.add('breadcrumb', 'short', { data: { big: 'y'.repeat(10_000) } });
+        crumbs.add('breadcrumb', 'whole');
+        expect(read(crumbs.attachments()).entries.map((e) => e.truncated ?? false)).toEqual([
+            true,
+            true,
+            false,
+        ]);
     });
 
     it('keeps the changes beforeAdd makes in place when it returns nothing', () => {
@@ -236,6 +256,30 @@ describe('BreadcrumbRecorder', () => {
             ),
         ).toEqual(['one']);
         expect(await readBreadcrumbDirectory(directory, { until: start - 1 })).toEqual([]);
+    });
+
+    it('compares the cutoff through the wall clock the session saw last', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'bugsplat-breadcrumbs-'));
+        const directory = join(root, 'breadcrumbs');
+        let wallOffset = 0;
+        const { crumbs, configure, tick } = recorder({}, directory, () => wallOffset);
+        configure();
+        crumbs.add('breadcrumb', 'before the clock change');
+        tick(5000);
+        // The wall clock is set back an hour; a dump written now has an mtime an hour earlier.
+        wallOffset = -3_600_000;
+        crumbs.add('breadcrumb', 'after the clock change');
+        await crumbs.flush();
+        const lastTime = read(crumbs.attachments()).entries[1].timeMs;
+        const dumpWrittenAt = lastTime + wallOffset + 1000;
+        expect(
+            read(await readBreadcrumbDirectory(directory, { until: dumpWrittenAt })).entries.map(
+                (e) => e.message,
+            ),
+        ).toEqual(['before the clock change', 'after the clock change']);
+        expect(
+            await readBreadcrumbDirectory(directory, { until: sessionStartMs() + wallOffset - 1 }),
+        ).toEqual([]);
     });
 
     it('keeps a repeated entry as it was at the cutoff', async () => {

@@ -5,7 +5,7 @@ import { sdkRequest, wrapNet } from '../../src/main/net-breadcrumbs';
 function fakeNet() {
     const requests: EventEmitter[] = [];
     const net = {
-        fetch: vi.fn(async (input: unknown) => {
+        fetch: vi.fn(async (input: unknown, _init?: unknown) => {
             const url = typeof input === 'string' ? input : (input as { url: string }).url;
             if (url.includes('refused')) {
                 throw new Error('net::ERR_CONNECTION_REFUSED');
@@ -44,6 +44,21 @@ describe('wrapNet', () => {
                 data: { error: 'net::ERR_CONNECTION_REFUSED', api: 'net.fetch' },
             },
         ]);
+    });
+
+    it('does not record a fetch canceled with a reason of its own', async () => {
+        const { net } = fakeNet();
+        net.fetch.mockImplementationOnce(async (_input: unknown, init?: unknown) => {
+            throw (init as { signal: AbortSignal }).signal.reason;
+        });
+        const record = vi.fn();
+        wrapNet(net, record);
+        const controller = new AbortController();
+        controller.abort(new Error('Route changed'));
+        await expect(
+            net.fetch('https://api.test/a', { signal: controller.signal }),
+        ).rejects.toThrow('Route changed');
+        expect(record).not.toHaveBeenCalled();
     });
 
     it('leaves an unhandled rejection unhandled', async () => {

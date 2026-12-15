@@ -270,6 +270,23 @@ describe('automatic breadcrumbs', () => {
         expect(client).toBeDefined();
     });
 
+    it('never turns a console call that succeeded into an exception', () => {
+        const { fakeConsole, consoleSpies, entries } = setup({ logLevel: 'info' });
+        let inspections = 0;
+        const fussy = {
+            [Symbol.for('nodejs.util.inspect.custom')]: () => {
+                if (++inspections > 1) {
+                    throw new Error('inspected twice');
+                }
+                return 'fussy';
+            },
+        };
+        // The real console inspects it once; the SDK's second look throws.
+        consoleSpies.warn.mockImplementationOnce(() => void inspections++);
+        expect(() => (fakeConsole as unknown as Console).warn(fussy)).not.toThrow();
+        expect(entries()).toEqual([]);
+    });
+
     it("records the main process's failed net requests, and stops when disposed", async () => {
         const { net, entries, dispose } = setup();
         await net.fetch('https://api.test/orders?id=1');

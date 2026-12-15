@@ -1,4 +1,11 @@
-import { mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    utimesSync,
+    writeFileSync,
+} from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +19,7 @@ import {
     parseManifest,
     readReplayDirectory,
 } from '../../src/main/replay-segments';
-import { ReplayController } from '../../src/main/replay';
+import { ReplayController, removeReplayDirectories } from '../../src/main/replay';
 import { buildMainHangReport, serializePendingHang } from '../../src/main/signals/main-watchdog';
 import { postPendingHang } from '../../src/main/signals/main-unresponsive';
 import { CHANNELS } from '../../src/shared/protocol';
@@ -212,6 +219,23 @@ describe('replay files on disk', () => {
             }),
         ).toEqual([]);
         expect(await readReplayDirectory(join(directory, 'missing'))).toEqual([]);
+    });
+});
+
+describe('removeReplayDirectories', () => {
+    it("removes both directories, so a later launch can't take them for a later run's", () => {
+        const root = mkdtempSync(join(tmpdir(), 'bugsplat-replay-'));
+        const directories = {
+            directory: join(root, 'replay'),
+            previousDirectory: join(root, 'replay-previous'),
+        };
+        mkdirSync(directories.directory);
+        mkdirSync(directories.previousDirectory);
+        const logger = { log: vi.fn(), warn: vi.fn(), error: vi.fn() };
+        removeReplayDirectories(directories, logger);
+        expect(existsSync(directories.directory)).toBe(false);
+        expect(existsSync(directories.previousDirectory)).toBe(false);
+        expect(logger.warn).not.toHaveBeenCalled();
     });
 });
 

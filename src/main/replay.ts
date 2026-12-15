@@ -42,6 +42,22 @@ export function defaultReplayDirectories(): { directory: string; previousDirecto
     return { directory: join(root, 'replay'), previousDirectory: join(root, 'replay-previous') };
 }
 
+/**
+ * Remove the replay directories on a launch with replay off, so a later launch never takes an
+ * older run's recording for this run's. Never throws.
+ */
+export function removeReplayDirectories(
+    directories: { directory: string; previousDirectory: string },
+    logger: Logger,
+): void {
+    try {
+        rmSync(directories.directory, { recursive: true, force: true });
+        rmSync(directories.previousDirectory, { recursive: true, force: true });
+    } catch (error) {
+        logger.warn(`replay: cannot remove ${directories.directory}`, error);
+    }
+}
+
 function alive(contents: WebContents | null | undefined): contents is WebContents {
     try {
         return !!contents && !contents.isDestroyed();
@@ -116,7 +132,7 @@ export class ReplayController {
             mkdirSync(directory, { recursive: true });
             writeFileSync(
                 join(directory, REPLAY_RUN_FILE),
-                JSON.stringify({ startedAt: Date.now() }),
+                JSON.stringify({ startedAt: sessionStartMs() }),
             );
         } catch (error) {
             logger.warn(`replay: cannot prepare ${directory}`, error);

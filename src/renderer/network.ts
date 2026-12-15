@@ -1,4 +1,5 @@
 import {
+    fetchAborted,
     requestBreadcrumb,
     requestError,
     type RequestBreadcrumb,
@@ -68,6 +69,7 @@ export function installNetworkBreadcrumbs(
     if (typeof originalFetch === 'function') {
         swap(scope, 'fetch', function (this: unknown, ...args: unknown[]): unknown {
             const result = (originalFetch as (...a: unknown[]) => unknown).apply(this, args);
+            const aborted = fetchAborted(args[0], args[1]);
             let target: Target;
             try {
                 const input = args[0] as { url?: unknown; method?: unknown } | null;
@@ -93,7 +95,9 @@ export function installNetworkBreadcrumbs(
                     return response;
                 },
                 (error: unknown) => {
-                    note(target, { error: requestError(error) }, 'fetch');
+                    if (!aborted()) {
+                        note(target, { error: requestError(error) }, 'fetch');
+                    }
                     throw error;
                 },
             );
@@ -103,21 +107,43 @@ export function installNetworkBreadcrumbs(
     const prototype = scope.XMLHttpRequest?.prototype;
     if (prototype && typeof prototype.open === 'function' && typeof prototype.send === 'function') {
         const targets = new WeakMap<XMLHttpRequest, Target>();
-        const failures = new WeakMap<XMLHttpRequest, string | null>();
-        const watched = new WeakSet<XMLHttpRequest>();
+        // The request each send() started. Its outcome is noted as soon as it is known, before
+        // load and loadend handlers can open() the same object for the next request.
+        const sends = new WeakMap<XMLHttpRequest, { target?: Target; noted: boolean }>();
         const watch = (xhr: XMLHttpRequest): void => {
-            watched.add(xhr);
-            const fail = (error: string) => () => failures.set(xhr, error);
-            xhr.addEventListener('error', fail('Network error'));
-            xhr.addEventListener('timeout', fail('Timeout'));
-            xhr.addEventListener('abort', fail('AbortError'));
-            xhr.addEventListener('loadend', () => {
-                const target = targets.get(xhr);
-                const failure = failures.get(xhr);
-                if (target) {
-                    note(target, failure ? { error: failure } : { status: xhr.status }, 'xhr');
+            const settle = (outcome: () => RequestOutcome | null) => () => {
+                const current = sends.get(xhr);
+                if (!current || current.noted) {
+                    return;
                 }
-            });
+                const result = outcome();
+                if (result) {
+                    current.noted = true;
+                    if (current.target) {
+                        note(current.target, result, 'xhr');
+                    }
+                }
+            };
+            // A response sets a status before readystatechange reports DONE; a failure leaves
+            // it 0 and fires error, timeout or abort next.
+            xhr.addEventListener(
+                'readystatechange',
+                settle(() =>
+                    xhr.readyState === 4 && xhr.status > 0 ? { status: xhr.status } : null,
+                ),
+            );
+            xhr.addEventListener(
+                'error',
+                settle(() => ({ error: 'Network error' })),
+            );
+            xhr.addEventListener(
+                'timeout',
+                settle(() => ({ error: 'Timeout' })),
+            );
+            xhr.addEventListener(
+                'abort',
+                settle(() => ({ error: 'AbortError' })),
+            );
         };
         const open = prototype.open;
         const send = prototype.send;
@@ -131,10 +157,10 @@ export function installNetworkBreadcrumbs(
         });
         swap(prototype, 'send', function (this: XMLHttpRequest, ...args: unknown[]): void {
             try {
-                failures.set(this, null);
-                if (!watched.has(this)) {
+                if (!sends.has(this)) {
                     watch(this);
                 }
+                sends.set(this, { target: targets.get(this), noted: false });
             } catch {
                 // keep going without a breadcrumb
             }

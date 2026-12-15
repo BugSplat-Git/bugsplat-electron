@@ -264,14 +264,22 @@ export class NativeUploader {
      */
     async keepEarlierReplays(): Promise<void> {
         await this.loaded;
-        const replayDirectory = this.deps.previousReplayDirectory;
-        const breadcrumbsDirectory = this.deps.previousBreadcrumbsDirectory;
-        const startedAt =
-            (replayDirectory ? await readReplayRunStart(replayDirectory) : null) ??
-            (breadcrumbsDirectory ? await readBreadcrumbRunStart(breadcrumbsDirectory) : null);
-        if (startedAt === null) {
+        const replayStart = this.deps.previousReplayDirectory
+            ? await readReplayRunStart(this.deps.previousReplayDirectory)
+            : null;
+        const breadcrumbsStart = this.deps.previousBreadcrumbsDirectory
+            ? await readBreadcrumbRunStart(this.deps.previousBreadcrumbsDirectory)
+            : null;
+        const startedAt = Math.max(replayStart ?? -Infinity, breadcrumbsStart ?? -Infinity);
+        if (startedAt === -Infinity) {
             return;
         }
+        // Both are the previous run's only if that run wrote both: one left by an older run
+        // must not be combined with the other.
+        const replayDirectory =
+            replayStart === startedAt ? this.deps.previousReplayDirectory : null;
+        const breadcrumbsDirectory =
+            breadcrumbsStart === startedAt ? this.deps.previousBreadcrumbsDirectory : null;
         const fromPreviousRun = (await this.earlierDumps()).filter(
             (dump) => dump.mtimeMs >= startedAt,
         );
