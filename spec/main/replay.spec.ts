@@ -12,7 +12,9 @@ import {
     parseManifest,
     readReplayDirectory,
 } from '../../src/main/replay-segments';
-import { ReplayController } from '../../src/main/replay';
+import { randomUUID } from 'node:crypto';
+import { ReplayController, replayDirectoryOf } from '../../src/main/replay';
+import { RunRegistry, type RunLiveness } from '../../src/main/runs';
 import { buildMainHangReport, serializePendingHang } from '../../src/main/signals/main-watchdog';
 import { postPendingHang } from '../../src/main/signals/main-unresponsive';
 import { CHANNELS } from '../../src/shared/protocol';
@@ -266,15 +268,14 @@ function fakeContents(id: number) {
     });
 }
 
-function controller(trust = (_event: unknown) => true) {
-    const root = tempDir();
+function controller(trust = (_event: unknown) => true, root = tempDir(), runId = randomUUID()) {
     const handlers = new Map<string, Handler>();
     const listeners = new Map<string, Handler>();
     const app = new EventEmitter();
     let focused: ReturnType<typeof fakeContents> | null = null;
     const replay = new ReplayController(resolveReplay({ maskTextClass: 'secret' }) as never, {
-        directory: join(root, 'replay'),
-        previousDirectory: join(root, 'replay-previous'),
+        directory: replayDirectoryOf(join(root, 'runs', runId)),
+        runId,
         logger: logger(),
         ipcMain: {
             handle: (channel: string, handler: Handler) => handlers.set(channel, handler),
@@ -399,27 +400,6 @@ describe('ReplayController', () => {
         expect(await replay.attachments()).toEqual([]);
     });
 
-    it("moves the previous run's recording aside at launch", async () => {
-        const first = controller();
-        first.replay.prepareDirectory();
-        const a = fakeContents(1);
-        first.ready(a);
-        first.events(a, [meta(), full()]);
-        await first.replay.writer.flush();
-        const second = new ReplayController(first.replay.options, {
-            directory: first.replay.directory,
-            previousDirectory: first.replay.previousDirectory,
-            logger: logger(),
-            ipcMain: { handle: vi.fn(), on: vi.fn() } as never,
-            app: new EventEmitter() as never,
-            focused: () => null,
-            trust: () => true,
-        });
-        second.prepareDirectory();
-        expect(await second.attachments()).toEqual([]);
-        expect((await readReplayDirectory(second.previousDirectory)).length).toBe(2);
-    });
-
     it("never attaches an earlier run's recording left in the directory", async () => {
         const first = controller();
         first.replay.prepareDirectory();
@@ -427,10 +407,10 @@ describe('ReplayController', () => {
         first.ready(a);
         first.events(a, [meta(), full()]);
         await first.replay.writer.flush();
-        // As if the directory could not be moved aside at launch.
+        // As if a directory were ever shared by two runs.
         const second = new ReplayController(first.replay.options, {
             directory: first.replay.directory,
-            previousDirectory: first.replay.previousDirectory,
+            runId: randomUUID(),
             logger: logger(),
             ipcMain: { handle: vi.fn(), on: vi.fn() } as never,
             app: new EventEmitter() as never,
@@ -439,6 +419,27 @@ describe('ReplayController', () => {
         });
         expect((await readReplayDirectory(second.directory)).length).toBe(2);
         expect(await second.attachments()).toEqual([]);
+    });
+
+    it('records each of two concurrent instances in its own run directory', async () => {
+        const root = tempDir();
+        const first = controller(undefined, root);
+        const second = controller(undefined, root);
+        first.replay.prepareDirectory();
+        second.replay.prepareDirectory();
+        const a = fakeContents(1);
+        const b = fakeContents(2);
+        first.ready(a);
+        second.ready(b);
+        first.events(a, [meta(100, 100), full()]);
+        second.events(b, [meta(200, 200), full()]);
+        await Promise.all([first.replay.writer.flush(), second.replay.writer.flush()]);
+        expect(first.replay.directory).not.toBe(second.replay.directory);
+        const width = async (replay: ReplayController) =>
+            JSON.parse(new TextDecoder().decode((await replay.attachments())[0].data as Uint8Array))
+                .width;
+        expect(await width(first.replay)).toBe(100);
+        expect(await width(second.replay)).toBe(200);
     });
 });
 
@@ -544,7 +545,8 @@ describe("a hang report posted at the next launch carries the hung run's recordi
 
     async function scenario(pendingOffsetMs: number, sameRun = true) {
         const test = createTestClient();
-        const hung = controller();
+        const root = tempDir();
+        const hung = controller(undefined, root);
         hung.replay.prepareDirectory();
         const a = fakeContents(1);
         hung.ready(a);
@@ -561,9 +563,12 @@ describe("a hang report posted at the next launch carries the hung run's recordi
         const at = (Date.now() + pendingOffsetMs) / 1000;
         utimesSync(pendingPath, at, at);
 
+        const dead: RunLiveness = { acquire: () => () => undefined, isLive: () => false };
+        const runs = new RunRegistry({ root, logger: logger(), liveness: dead });
+        runs.claim();
         const next = new ReplayController(hung.replay.options, {
-            directory: hung.replay.directory,
-            previousDirectory: hung.replay.previousDirectory,
+            directory: replayDirectoryOf(runs.directory),
+            runId: runs.runId,
             logger: logger(),
             ipcMain: { handle: vi.fn(), on: vi.fn() } as never,
             app: new EventEmitter() as never,
@@ -572,11 +577,12 @@ describe("a hang report posted at the next launch carries the hung run's recordi
         });
         next.prepareDirectory();
         test.client.replay = next;
+        test.client.runs = runs;
         expect(await postPendingHang(test.client, pendingPath, 'next-launch', test.logger)).toBe(1);
         return [...test.lastBody().keys()].filter((key) => key.startsWith('bugsplat-replay'));
     }
 
-    it('attaches the recording moved aside at launch', async () => {
+    it("attaches the recording in the hung run's directory", async () => {
         expect(await scenario(5000)).toEqual([REPLAY_MANIFEST, SEG0]);
     });
 

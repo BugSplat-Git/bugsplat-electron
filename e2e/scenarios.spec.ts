@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -394,7 +394,14 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
     });
 
     const REPLAY_MANIFEST = 'bugsplat-replay.json';
-    const replayDir = (running: RunningApp) => join(running.userData, 'bugsplat', 'replay');
+    /** The directory of the only run that used this userData folder. */
+    const runDir = (running: RunningApp) => {
+        const runs = join(running.userData, 'bugsplat', 'runs');
+        const names = readdirSync(runs);
+        expect(names).toHaveLength(1);
+        return join(runs, names[0]);
+    };
+    const replayDir = (running: RunningApp) => join(runDir(running), 'replay');
     const recordedTypes = (text: string) =>
         text
             .split('\n')

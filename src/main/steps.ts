@@ -1,4 +1,5 @@
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, app } from 'electron';
+import { join } from 'node:path';
 import { enableJsCallStacks } from './features';
 import type { InitStep } from './init';
 import { installIpc, trustTopLevelFrames } from './ipc';
@@ -12,13 +13,12 @@ import {
     postPendingHang,
 } from './signals/main-unresponsive';
 import { installUnresponsive } from './signals/unresponsive';
-import { app } from 'electron';
-import { join } from 'node:path';
 import { NATIVE_UPLOAD_LIMITS, NativeUploader } from './native-upload';
 import { buildSubmitUrl } from './native';
 import { usesSdkNativeUpload } from './options';
 import { installReplay, replayPreloadPath } from './replay';
 import { createFetch } from './transport';
+import { RunRegistry } from './runs';
 
 /** Setup steps run by `init()` after the native reporter and main-process handlers. */
 export function defaultSteps(): InitStep[] {
@@ -72,19 +72,55 @@ export function defaultSteps(): InitStep[] {
         },
 
         {
+            name: 'run directory',
+            run: ({ client, options, logger }) => {
+                if (!client.enabled) {
+                    return;
+                }
+                const runs = new RunRegistry({
+                    root: join(app.getPath('userData'), 'bugsplat'),
+                    logger,
+                });
+                if (!options.replay) {
+                    // Nothing this run writes or sends needs the files of runs that are over.
+                    runs.sweep(0);
+                    return;
+                }
+                if (runs.claim()) {
+                    client.runs = runs;
+                    // A run that quits leaves nothing behind; one that crashes or is killed keeps
+                    // its directory for the next launch.
+                    app.on('quit', () => runs.end());
+                }
+                runs.sweep();
+            },
+        },
+
+        {
             name: 'replay',
             run: ({ client, options, logger }) => {
                 if (!options.replay || !client.enabled) {
                     return;
                 }
+                if (!client.runs) {
+                    logger.warn(
+                        'replay is off: its directory under userData cannot be created or locked',
+                    );
+                    return;
+                }
                 const trustSender = options.trustSender ?? trustTopLevelFrames;
-                client.replay = installReplay(options.replay, logger, (event) => {
-                    try {
-                        return trustSender(event) === true;
-                    } catch {
-                        return false;
-                    }
-                });
+                client.replay = installReplay(
+                    options.replay,
+                    logger,
+                    (event) => {
+                        try {
+                            return trustSender(event) === true;
+                        } catch {
+                            return false;
+                        }
+                    },
+                    client.runs,
+                );
                 if (options.preload !== false && options.preload.register) {
                     registerPreloadEverywhere(options.preload, logger, undefined, {
                         filePath: replayPreloadPath,

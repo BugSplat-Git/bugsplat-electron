@@ -256,12 +256,12 @@ init({
 
 **Pausing.** Call `pauseReplay()` on screens that show account, chat or payment details, from the main process or from the renderer client, and `resumeReplay()` when they close. Nothing is recorded while paused. Resuming starts a new segment with a full snapshot.
 
-**How it works.** rrweb runs in the preload of the focused window (or the first window to load) and sends its events to the main process every 250 ms. The main process appends them to `<userData>/bugsplat/replay/bugsplat-replay-0.rrweb.ndjson` and `bugsplat-replay-1.rrweb.ndjson`, one event per line, so the recording survives a renderer crash. Every `checkoutEveryMs`, rrweb takes a full snapshot and the older file is restarted with it. `bugsplat-replay.json` lists the files oldest first, with the rrweb version and window size. When another window gets focus, recording moves to it and starts a new segment, so one file never mixes windows. `beforePost` receives the files as attachments and can remove them.
+**How it works.** rrweb runs in the preload of the focused window (or the first window to load) and sends its events to the main process every 250 ms. The main process appends them to `bugsplat-replay-0.rrweb.ndjson` and `bugsplat-replay-1.rrweb.ndjson` in `<userData>/bugsplat/runs/<run id>/replay`, one event per line, so the recording survives a renderer crash. Every `checkoutEveryMs`, rrweb takes a full snapshot and the older file is restarted with it. `bugsplat-replay.json` lists the files oldest first, with the rrweb version and window size. When another window gets focus, recording moves to it and starts a new segment, so one file never mixes windows. `beforePost` receives the files as attachments and can remove them.
 
 **Which reports carry it.**
 
 - JavaScript errors in main and renderers, `post()` calls, renderer hangs, main-process hangs and process-gone reports, on every platform.
-- A main-process hang posted at the next launch carries the recording of the run that hung. At startup the SDK moves the previous run's recording to `<userData>/bugsplat/replay-previous` so it is never attached to the new run's reports.
+- A main-process hang posted at the next launch carries the recording of the run that hung, found by that run's id.
 - Native crashes (minidumps) of the main, renderer, GPU and utility processes, as described below.
 
 <a id="native-crashes-with-replay"></a>**Native crashes.** Electron's `crashReporter` can't attach files to a minidump, so with replay on, the SDK sends minidumps itself. It starts `crashReporter` with `uploadToServer: false` and a crash dump folder of its own (`bugsplat-replay` inside `app.getPath('crashDumps')`), and posts each minidump with the recording to the same URL and with the same fields Crashpad would have used.
@@ -270,6 +270,8 @@ init({
 - A main-process crash is sent at the next launch, a few seconds after the app is ready, with the crashed run's recording. **If the app is never opened again, the crash is never reported.** To have Crashpad upload main-process crashes right away, leave replay off.
 - Each minidump is sent once. Failed uploads are retried twice in the same run (after 2 and 10 seconds), then at up to 5 launches. At most 5 minidumps from earlier runs are sent per launch, newest first, and minidumps older than 7 days are not sent.
 - `beforePost` doesn't see native crashes, as without replay. `native.uploadToServer: false` still means nothing is uploaded.
+
+**Several instances.** Copies of the app running at the same time with the same userData folder are supported; you don't need `app.requestSingleInstanceLock()`. Each run writes to its own directory, `<userData>/bugsplat/runs/<run id>`, and holds a lock on a file in it while it runs (an exclusively opened file on Windows and macOS; the process id and start time on Linux). A run that quits removes its directory. One that crashed or was killed keeps it for the reports it left; at each launch the SDK removes the directories of runs that are over, beyond the newest 5 and any last written more than 7 days ago. It never touches the directory of a run that is still going.
 
 **What looks different in the replay.** The player loads nothing from the network or from your app, so images and styles show only if the recording contains them. Stylesheets and same-origin images (including `file://` and custom protocols such as `app://`) are embedded at every full snapshot; images embedded this way add their size to each segment (about 700 KB per segment for 1 MB of PNGs in our measurements, well under the 5 MB cap). The rest differs:
 
