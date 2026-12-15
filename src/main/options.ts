@@ -141,12 +141,6 @@ export interface ReplayOptions {
     inlineImages?: boolean;
     /** Record fonts the page loads with the `FontFace` API. Default `true`. */
     collectFonts?: boolean;
-    /**
-     * Send native crash dumps with the recording. Default `true`: the SDK uploads the dumps in
-     * place of Crashpad, and a main-process crash arrives at the next launch. `false` keeps
-     * Crashpad's direct upload, and native crash reports carry no recording.
-     */
-    attachToNativeCrashes?: boolean;
 }
 
 export interface ResolvedReplayOptions {
@@ -160,7 +154,6 @@ export interface ResolvedReplayOptions {
     recordCanvas: boolean;
     inlineImages: boolean;
     collectFonts: boolean;
-    attachToNativeCrashes: boolean;
 }
 
 export interface BugSplatElectronOptions {
@@ -317,18 +310,19 @@ export function resolveReplay(
         recordCanvas: options.recordCanvas === true,
         inlineImages: options.inlineImages !== false,
         collectFonts: options.collectFonts !== false,
-        attachToNativeCrashes: options.attachToNativeCrashes !== false,
     };
 }
 
-/** Whether the SDK uploads native crash dumps itself, with the replay recording. */
+/**
+ * Whether the SDK uploads native crash dumps itself, with the replay recording. It does whenever
+ * replay is on: Electron's crashReporter can't attach files to a minidump.
+ */
 export function usesSdkNativeUpload(options: ResolvedOptions): boolean {
     return (
         !!options.database &&
         options.native !== false &&
         options.native.uploadToServer &&
-        options.replay !== false &&
-        options.replay.attachToNativeCrashes
+        options.replay !== false
     );
 }
 

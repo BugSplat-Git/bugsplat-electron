@@ -489,8 +489,8 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         );
     }, 90_000);
 
-    it('replay: attachToNativeCrashes false leaves the upload to Crashpad', async () => {
-        launch('renderer-crash', { extraEnv: { BUGSPLAT_E2E_NATIVE_DIRECT: '1' } });
+    it('without replay, Crashpad uploads native crashes directly', async () => {
+        launch('renderer-crash', { extraEnv: { BUGSPLAT_REPLAY: '0' } });
         const crash = await crashpad.waitFor();
         expect(fromCrashpad(crash)).toBe(true);
         expect(Object.keys(crash.files)).toEqual(['upload_file_minidump']);

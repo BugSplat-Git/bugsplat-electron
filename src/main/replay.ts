@@ -77,7 +77,7 @@ export class ReplayController {
             logger: deps.logger,
             runId: this.runId,
         });
-        const { maxSegmentBytes: _cap, attachToNativeCrashes: _native, ...config } = options;
+        const { maxSegmentBytes: _cap, ...config } = options;
         this.config = config;
     }
 

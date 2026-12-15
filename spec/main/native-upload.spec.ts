@@ -514,7 +514,7 @@ describe('usesSdkNativeUpload', () => {
         expect(uses({ database: 'fred', replay: true })).toBe(true);
         expect(uses({ database: 'fred' })).toBe(false);
         expect(uses({ database: 'fred', replay: false })).toBe(false);
-        expect(uses({ database: 'fred', replay: { attachToNativeCrashes: false } })).toBe(false);
+        expect(uses({ database: 'fred', replay: { maskAllInputs: false } })).toBe(true);
         expect(uses({ database: 'fred', replay: true, native: false })).toBe(false);
         expect(uses({ database: 'fred', replay: true, native: { uploadToServer: false } })).toBe(
             false,
