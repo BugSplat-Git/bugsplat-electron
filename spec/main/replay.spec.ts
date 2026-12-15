@@ -522,7 +522,7 @@ describe("a hang report posted at the next launch carries the hung run's recordi
         },
     };
 
-    async function scenario(pendingOffsetMs: number) {
+    async function scenario(pendingOffsetMs: number, sameRun = true) {
         const test = createTestClient();
         const hung = controller();
         hung.replay.prepareDirectory();
@@ -533,7 +533,10 @@ describe("a hang report posted at the next launch carries the hung run's recordi
         const pendingPath = join(tempDir('bugsplat-hang-'), 'pending-main-hang.json');
         writeFileSync(
             pendingPath,
-            serializePendingHang(buildMainHangReport(9000, 'timeout', []), session),
+            serializePendingHang(buildMainHangReport(9000, 'timeout', []), {
+                ...session,
+                replayRunId: sameRun ? hung.replay.runId : 'another-run',
+            }),
         );
         const at = (Date.now() + pendingOffsetMs) / 1000;
         utimesSync(pendingPath, at, at);
@@ -559,5 +562,9 @@ describe("a hang report posted at the next launch carries the hung run's recordi
 
     it('attaches nothing when that recording stopped long before the hang was saved', async () => {
         expect(await scenario(24 * 3600 * 1000)).toEqual([]);
+    });
+
+    it('attaches nothing when another run recorded it', async () => {
+        expect(await scenario(5000, false)).toEqual([]);
     });
 });

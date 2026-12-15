@@ -188,6 +188,7 @@ function writePendingHang(report: MainHangReport): void {
             application: config.application,
             version: config.version,
             identity,
+            replayRunId: config.replayRunId,
         }),
     );
     renameSync(temporary, config.pendingPath);
