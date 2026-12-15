@@ -13,6 +13,7 @@ import type { IdentityStore } from './identity-store';
 import type { FetchLike, PendingReport, ResolvedOptions } from './options';
 import { mergeReportOptions, runBeforePost } from './report';
 import type { ReplayController } from './replay';
+import type { RunRegistry } from './runs';
 import { injectFetch, readFileAttachments } from './transport';
 
 export interface MainPostOptions extends BugSplatOptions {
@@ -68,6 +69,8 @@ export class BugSplatElectron extends BugSplat {
     nativeStarted = false;
     /** @internal Set by `init()` when `replay` is on. */
     replay: ReplayController | null = null;
+    /** @internal Set by `init()`: this run's directory and the runs that are over. */
+    runs: RunRegistry | null = null;
     private additionalFilePaths: string[];
     private readonly deps: ClientDeps;
 

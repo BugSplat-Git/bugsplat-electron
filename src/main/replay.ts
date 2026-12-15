@@ -7,8 +7,7 @@ import {
     type IpcMainInvokeEvent,
     type WebContents,
 } from 'electron';
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, renameSync, rmSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Logger } from '../shared/logger';
 import {
@@ -19,6 +18,7 @@ import {
 } from '../shared/protocol';
 import type { ResolvedReplayOptions } from './options';
 import { SegmentWriter } from './replay-segments';
+import type { RunRegistry } from './runs';
 
 export const RRWEB_VERSION: string = __RRWEB_VERSION__;
 
@@ -27,7 +27,8 @@ export const replayPreloadPath: string = join(__dirname, 'replay.js');
 
 export interface ReplayDeps {
     directory: string;
-    previousDirectory: string;
+    /** The run the recording belongs to (`RunRegistry.runId`). */
+    runId: string;
     logger: Logger;
     ipcMain: Pick<typeof ipcMain, 'on' | 'handle' | 'removeHandler' | 'removeListener'>;
     app: Pick<typeof app, 'on' | 'removeListener'>;
@@ -35,10 +36,9 @@ export interface ReplayDeps {
     trust: (event: IpcMainEvent | IpcMainInvokeEvent) => boolean;
 }
 
-/** `<userData>/bugsplat/replay` and `<userData>/bugsplat/replay-previous`. */
-export function defaultReplayDirectories(): { directory: string; previousDirectory: string } {
-    const root = join(app.getPath('userData'), 'bugsplat');
-    return { directory: join(root, 'replay'), previousDirectory: join(root, 'replay-previous') };
+/** The recording of a run: `replay` in its run directory. */
+export function replayDirectoryOf(runDirectory: string): string {
+    return join(runDirectory, 'replay');
 }
 
 function alive(contents: WebContents | null | undefined): contents is WebContents {
@@ -56,8 +56,6 @@ function alive(contents: WebContents | null | undefined): contents is WebContent
  * begins a new segment with a full snapshot, so segments never mix windows.
  */
 export class ReplayController {
-    /** Written into the manifest; a hang report saved for the next launch carries it too. */
-    readonly runId: string = randomUUID();
     readonly writer: SegmentWriter;
     private active: WebContents | null = null;
     private readonly ready = new WeakSet<WebContents>();
@@ -75,7 +73,7 @@ export class ReplayController {
             checkoutEveryMs: options.checkoutEveryMs,
             maxSegmentBytes: options.maxSegmentBytes,
             logger: deps.logger,
-            runId: this.runId,
+            runId: deps.runId,
         });
         const { maxSegmentBytes: _cap, ...config } = options;
         this.config = config;
@@ -85,8 +83,9 @@ export class ReplayController {
         return this.deps.directory;
     }
 
-    get previousDirectory(): string {
-        return this.deps.previousDirectory;
+    /** Written into the manifest; a hang report saved for the next launch carries it too. */
+    get runId(): string {
+        return this.deps.runId;
     }
 
     get isPaused(): boolean {
@@ -98,22 +97,12 @@ export class ReplayController {
         return this.active;
     }
 
-    /**
-     * Move the previous run's recording aside so it is never attached as this run's, but stays
-     * available to a report that run left behind for this launch to post.
-     */
+    /** Create the directory; it is this run's own, so nothing in it is another run's. */
     prepareDirectory(): void {
-        const { directory, previousDirectory, logger } = this.deps;
         try {
-            rmSync(previousDirectory, { recursive: true, force: true });
-            try {
-                renameSync(directory, previousDirectory);
-            } catch {
-                rmSync(directory, { recursive: true, force: true });
-            }
-            mkdirSync(directory, { recursive: true });
+            mkdirSync(this.deps.directory, { recursive: true });
         } catch (error) {
-            logger.warn(`replay: cannot prepare ${directory}`, error);
+            this.deps.logger.warn(`replay: cannot prepare ${this.deps.directory}`, error);
         }
     }
 
@@ -237,9 +226,11 @@ export function installReplay(
     options: ResolvedReplayOptions,
     logger: Logger,
     trust: ReplayDeps['trust'],
+    run: Pick<RunRegistry, 'directory' | 'runId'>,
 ): ReplayController {
     const replay = new ReplayController(options, {
-        ...defaultReplayDirectories(),
+        directory: replayDirectoryOf(run.directory),
+        runId: run.runId,
         logger,
         ipcMain,
         app,

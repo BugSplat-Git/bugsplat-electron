@@ -7,7 +7,9 @@ import { Worker } from 'node:worker_threads';
 import watchdogSource from 'virtual:main-watchdog-worker';
 import type { Logger } from '../../shared/logger';
 import type { BugSplatElectron } from '../client';
+import { replayDirectoryOf } from '../replay';
 import { readReplayDirectory } from '../replay-segments';
+import { isRunId } from '../runs';
 import {
     DEFAULT_HANG_SETTINGS,
     MAIN_HANG_REPORT_INTERVAL_MS,
@@ -64,23 +66,23 @@ let claims = 0;
 export const PENDING_REPLAY_WINDOW_MS = 120_000;
 
 /**
- * At the next launch, the recording the hung run left (moved aside by replay at
- * `init()`), if that run wrote it and it was last written shortly before the pending file.
+ * At the next launch, the recording the hung run left in its run directory, if it was last
+ * written shortly before the pending file.
  */
 async function previousRunReplay(
     client: BugSplatElectron,
     claim: string,
     runId: string | undefined,
 ): Promise<BugSplatAttachment[]> {
-    const previous = client.replay?.previousDirectory;
-    if (!previous || !runId) {
+    const runs = client.runs;
+    if (!runs || !client.replay || !isRunId(runId)) {
         return [];
     }
     const written = (await fs.stat(claim).catch(() => null))?.mtimeMs;
     if (written === undefined) {
         return [];
     }
-    return readReplayDirectory(previous, {
+    return readReplayDirectory(replayDirectoryOf(runs.directoryOf(runId)), {
         newestBetween: [written - PENDING_REPLAY_WINDOW_MS, written + 5000],
         runId,
     });
