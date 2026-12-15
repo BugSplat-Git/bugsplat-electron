@@ -432,24 +432,40 @@ export class NativeUploader {
         return join(this.replayRoot, id);
     }
 
-    /** Store a dump's recording once; later calls keep the first one. */
+    /** Where recordings are written before they are moved into place. */
+    private get replayStaging(): string {
+        return `${this.replayRoot}.tmp`;
+    }
+
+    /**
+     * Store a dump's recording once; later calls keep the first one. It is written whole to a
+     * directory of its own and then renamed into place, so another instance sharing the crash
+     * database never mixes its files with this one's: the first rename wins.
+     */
     private async keepReplay(id: string, recording: readonly BugSplatAttachment[]): Promise<void> {
         if (await this.keptReplay(id)) {
             return;
         }
-        const directory = this.replayDirectory(id);
+        const staging = join(this.replayStaging, `${id}.${process.pid}-${randomUUID()}`);
         try {
-            await fs.mkdir(directory, { recursive: true });
+            await fs.mkdir(staging, { recursive: true });
             for (const [index, attachment] of recording.entries()) {
-                await fs.writeFile(join(directory, String(index)), attachment.data as Uint8Array);
+                await fs.writeFile(join(staging, String(index)), attachment.data as Uint8Array);
             }
-            // Written last: a directory without it is incomplete and is ignored.
             await fs.writeFile(
-                join(directory, 'files.json'),
+                join(staging, 'files.json'),
                 JSON.stringify(recording.map((attachment) => attachment.filename)),
             );
+            await fs.mkdir(this.replayRoot, { recursive: true });
+            await fs.rename(staging, this.replayDirectory(id)).catch(async (error: unknown) => {
+                if (!(await this.keptReplay(id))) {
+                    throw error;
+                }
+            });
         } catch (error) {
             this.deps.logger.warn(`cannot keep the recording for crash dump ${id}`, error);
+        } finally {
+            await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
         }
     }
 
@@ -669,6 +685,14 @@ export class NativeUploader {
         }
         if (changed) {
             await this.save();
+        }
+        // Staging directories a process left when it died while writing them.
+        for (const name of await fs.readdir(this.replayStaging).catch(() => [] as string[])) {
+            const path = join(this.replayStaging, name);
+            const stat = await fs.stat(path).catch(() => null);
+            if (stat && Date.now() - stat.mtimeMs > NATIVE_UPLOAD_LIMITS.claimStaleMs) {
+                await fs.rm(path, { recursive: true, force: true }).catch(() => undefined);
+            }
         }
         const kept = await fs.readdir(this.replayRoot).catch(() => [] as string[]);
         for (const id of kept) {

@@ -3,6 +3,7 @@ import {
     mkdirSync,
     mkdtempSync,
     readFileSync,
+    readdirSync,
     utimesSync,
     writeFileSync,
 } from 'node:fs';
@@ -398,6 +399,25 @@ describe('NativeUploader', () => {
         expect(await test.uploader().uploadEarlierDumps()).toBe(0);
         expect(test.posted).toHaveLength(0);
         expect(readFileSync(claim, 'utf8')).toBe(`${process.pid} another-instance`);
+    });
+
+    it('keeps one whole recording per dump when two instances keep it at once', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        test.writePrevious(70_000);
+        await Promise.all([
+            test.uploader().keepEarlierReplays(),
+            test.uploader().keepEarlierReplays(),
+        ]);
+        const kept = join(test.root, 'native-upload-replays', uuid(1));
+        expect(JSON.parse(readFileSync(join(kept, 'files.json'), 'utf8'))).toEqual([
+            REPLAY_MANIFEST,
+            SEGMENT_FILES[0],
+        ]);
+        expect(readdirSync(join(test.root, 'native-upload-replays.tmp'))).toEqual([]);
+        expect(test.logger.warn).not.toHaveBeenCalled();
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+        expect(test.posted[0].files[SEGMENT_FILES[0]]).toBe(PREVIOUS_SEGMENT);
     });
 
     it('takes over a claim left by a process that is gone', async () => {
