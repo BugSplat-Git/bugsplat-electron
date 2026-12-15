@@ -73,16 +73,16 @@ export function fetchAborted(input: unknown, init: unknown): () => boolean {
  * conversion. Anything else, or a conversion that throws, is left for `fetch()` itself.
  */
 export function fetchArguments(args: unknown[]): unknown[] {
-    const [input] = args;
-    if (
-        args.length === 0 ||
-        input === null ||
-        (typeof input !== 'object' && typeof input !== 'function') ||
-        typeof (input as { url?: unknown }).url === 'string'
-    ) {
-        return args;
-    }
     try {
+        const [input] = args;
+        if (
+            args.length === 0 ||
+            input === null ||
+            (typeof input !== 'object' && typeof input !== 'function') ||
+            typeof (input as { url?: unknown }).url === 'string'
+        ) {
+            return args;
+        }
         return [String(input), ...args.slice(1)];
     } catch {
         return args;

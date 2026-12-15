@@ -191,6 +191,18 @@ describe('installNetworkBreadcrumbs', () => {
         ]);
     });
 
+    it('passes a URL-like argument whose url getter throws on to fetch unchanged', async () => {
+        const scope = fakeScope();
+        installNetworkBreadcrumbs(scope as never, vi.fn());
+        const input = {
+            get url(): string {
+                throw new Error('no url');
+            },
+            toString: () => 'https://api.test/fine',
+        };
+        await expect(scope.fetch(input)).resolves.toEqual({ status: 200 });
+    });
+
     it('records a fetch whose init drops an aborted Request signal', async () => {
         const scope = fakeScope();
         const record = vi.fn();
