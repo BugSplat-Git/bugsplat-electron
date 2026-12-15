@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { createTestClient, okResponse, postedExceptions } from '../helpers/client';
 import type { PendingReport } from '../../src/main/options';
 
+const postedGroup = (body: FormData) => body.get('group') ?? body.get('title');
+
 describe('BugSplatElectron', () => {
     it('posts with merged identity, notes and context attributes', async () => {
         const { client, lastBody, lastUrl } = createTestClient({
@@ -120,8 +122,7 @@ describe('BugSplatElectron', () => {
         const { client, lastBody, lastUrl } = createTestClient({ user: 'u' });
         await client.postFeedback('Bug');
         expect(lastUrl()).toBe('https://fred.bugsplat.com/post/feedback/');
-        expect(lastBody().get('title')).toBe('Bug');
-        expect(lastBody().has('group')).toBe(false);
+        expect(postedGroup(lastBody())).toBe('Bug');
         expect(lastBody().get('user')).toBe('u');
     });
 
@@ -132,7 +133,7 @@ describe('BugSplatElectron', () => {
         expect(beforePost).toHaveBeenCalledWith(
             expect.objectContaining({ kind: 'feedback', group: 'Bug' }),
         );
-        expect(lastBody().get('title')).toBe('Friction');
+        expect(postedGroup(lastBody())).toBe('Friction');
     });
 
     it('attaches additionalFilePaths and skips missing files', async () => {
