@@ -145,8 +145,9 @@ export async function runScenario(name: ScenarioName, ctx: ScenarioContext): Pro
  * spinning renderer with no input never fires `unresponsive`. Keep poking it with mouse moves.
  */
 function armHangMonitor(window: BrowserWindow): void {
-    // Chromium only runs the hung-renderer monitor for visible widgets: make sure the window
-    // is on screen (an app launched from a test runner can end up behind other windows).
+    // Bring a shown window to the front so the hang is visible to whoever is watching. The e2e
+    // runs keep it hidden (BUGSPLAT_HIDDEN): the input below still reaches it and Chromium still
+    // reports it unresponsive there.
     if (process.env.BUGSPLAT_HIDDEN !== '1') {
         try {
             window.setAlwaysOnTop(true);

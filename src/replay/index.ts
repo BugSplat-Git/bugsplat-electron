@@ -23,6 +23,27 @@ const INPUT = 5;
 // rrweb's MouseUp, Click, ContextMenu, DblClick and TouchEnd: the end of each interaction.
 const INTERACTION_ENDS = new Set([0, 2, 3, 4, 9]);
 
+// rrweb's maskAllInputs list leaves out hidden inputs, which often carry tokens.
+const MASK_ALL_INPUTS = {
+    color: true,
+    date: true,
+    'datetime-local': true,
+    email: true,
+    month: true,
+    number: true,
+    range: true,
+    search: true,
+    tel: true,
+    text: true,
+    time: true,
+    url: true,
+    week: true,
+    textarea: true,
+    select: true,
+    password: true,
+    hidden: true,
+};
+
 type RecordedEvent = { type: number; data?: unknown };
 
 // Clicks and typing go out at once: they are often the last thing before a crash.
@@ -92,7 +113,7 @@ export function createRecorder(config: ReplayRecordConfig, deps: ReplayRecorderD
                     }
                 },
                 checkoutEveryNms: config.checkoutEveryMs,
-                maskAllInputs: config.maskAllInputs,
+                maskInputOptions: config.maskAllInputs ? MASK_ALL_INPUTS : { password: true },
                 maskTextSelector: config.maskTextSelector,
                 maskTextClass: config.maskTextClass,
                 blockSelector: config.blockSelector,
@@ -139,6 +160,17 @@ export async function installReplay(): Promise<void> {
     if (!isMainFrame) {
         return;
     }
+    // Main can send a control message as soon as it has marked this page ready, before the
+    // reply below arrives, so listen first and let the latest message win over the reply.
+    const control: { recorder?: ReturnType<typeof createRecorder>; record?: boolean } = {};
+    ipcRenderer.on(CHANNELS.replayControl, (_event, message: ReplayControlMessage) => {
+        control.record = !!message?.record;
+        if (control.record) {
+            control.recorder?.start();
+        } else {
+            control.recorder?.stop();
+        }
+    });
     const ready = (await ipcRenderer.invoke(CHANNELS.replayReady)) as ReplayReadyResponse | null;
     if (!ready?.config) {
         return;
@@ -149,15 +181,9 @@ export async function installReplay(): Promise<void> {
         setTimeout: (fn, ms) => setTimeout(fn, ms),
         clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
     });
-    ipcRenderer.on(CHANNELS.replayControl, (_event, message: ReplayControlMessage) => {
-        if (message?.record) {
-            recorder.start();
-        } else {
-            recorder.stop();
-        }
-    });
+    control.recorder = recorder;
     window.addEventListener('pagehide', recorder.flush, true);
-    if (ready.record) {
+    if (control.record ?? ready.record) {
         recorder.start();
     }
 }

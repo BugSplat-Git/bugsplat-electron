@@ -59,12 +59,22 @@ function metaSize(line: string): { width: number; height: number } | null {
     }
 }
 
-/** The Meta event a segment starts with, or null if it does not start with one. */
+/**
+ * The Meta event a segment starts with, or null unless a Meta event and a complete full
+ * snapshot come first. `data` must end at a line break.
+ */
 function segmentStart(
     data: Uint8Array,
 ): { timestamp: number; width: number; height: number } | null {
     const end = data.indexOf(10);
-    const line = Buffer.from(data.subarray(0, end < 0 ? data.byteLength : end)).toString('utf8');
+    if (end < 0) {
+        return null;
+    }
+    const next = data.subarray(end + 1, end + 1 + FULL_SNAPSHOT_PREFIX.length);
+    if (Buffer.from(next).toString('utf8') !== FULL_SNAPSHOT_PREFIX) {
+        return null;
+    }
+    const line = Buffer.from(data.subarray(0, end)).toString('utf8');
     const size = metaSize(line);
     if (!size) {
         return null;
@@ -285,7 +295,9 @@ export async function readReplayDirectory(
             start: NonNullable<ReturnType<typeof segmentStart>>;
         }> = [];
         for (const file of manifest.files) {
-            const data = await fs.readFile(join(directory, file)).catch(() => null);
+            const read = await fs.readFile(join(directory, file)).catch(() => null);
+            // A line still being appended (or cut off by a crash) is not valid NDJSON yet.
+            const data = read?.subarray(0, read.lastIndexOf(10) + 1);
             const start = data?.byteLength ? segmentStart(data) : null;
             if (data && start) {
                 segments.push({ file, data: new Uint8Array(data), start });
