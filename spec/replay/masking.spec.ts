@@ -69,6 +69,22 @@ describe('replay masking with rrweb', () => {
         expect(recorded).not.toContain('bogus-type-secret');
     });
 
+    it('masks the prefilled value of a revealed password field when only passwords are masked', async () => {
+        document.body.innerHTML = '<input type="password" value="revealed-secret">';
+        const input = document.querySelector('input') as HTMLInputElement;
+        input.value = '';
+        const { lines, recorder } = recordPage(false);
+        // A "show password" toggle; rrweb marks the field, and the next checkout keeps it.
+        input.type = 'text';
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        record.takeFullSnapshot(true);
+        recorder.flush();
+        recorder.stop();
+        const recorded = lines.join('\n');
+        expect(recorded).toContain('data-rr-is-password');
+        expect(recorded).not.toContain('revealed-secret');
+    });
+
     it('leaves values alone when inputs are not masked', () => {
         document.body.innerHTML = '<input value="visible">';
         (document.querySelector('input') as HTMLInputElement).value = '';
