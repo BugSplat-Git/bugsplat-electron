@@ -64,6 +64,7 @@ describe('replay recorder', () => {
                 password: true,
                 hidden: true,
                 file: true,
+                option: true,
             }),
             maskTextSelector: 'textarea',
             blockClass: 'private',
