@@ -23,7 +23,7 @@ import {
 } from './signals/breadcrumb-sources';
 import { installReplay, replayDirectoryOf, replayPreloadPath } from './replay';
 import { createFetch } from './transport';
-import { RunRegistry, currentRunId } from './runs';
+import { RunRegistry } from './runs';
 
 /** Setup steps run by `init()` after the native reporter and main-process handlers. */
 export function defaultSteps(): InitStep[] {
@@ -177,7 +177,10 @@ export function defaultSteps(): InitStep[] {
                 }
                 const replay = replayOnNativeCrashes(options) ? client.replay : null;
                 const breadcrumbs = breadcrumbsOnNativeCrashes(options) ? client.breadcrumbs : null;
-                const runs = client.runs;
+                // Without a run directory of its own, this run still tells which runs are live.
+                const runs =
+                    client.runs ??
+                    new RunRegistry({ root: join(app.getPath('userData'), 'bugsplat'), logger });
                 const uploader = new NativeUploader({
                     databasePath: app.getPath('crashDumps'),
                     statePath: join(app.getPath('userData'), 'bugsplat', 'native-uploads.json'),
@@ -193,12 +196,9 @@ export function defaultSteps(): InitStep[] {
                             dump.mtimeMs + NATIVE_UPLOAD_LIMITS.settleMs,
                         ) ?? []),
                     ],
-                    runId: runs?.runId ?? currentRunId(),
-                    isRunLive: (runId) => runs?.isLive(runId) ?? false,
-                    runAttachments: async (runId, dump) => {
-                        if (!runs) {
-                            return [];
-                        }
+                    runId: runs.runId,
+                    isRunLive: (runId) => runs.isLive(runId),
+                    runAttachments: (runId, dump) => {
                         const directory = runs.directoryOf(runId);
                         return readRunAttachments(
                             {
@@ -216,10 +216,12 @@ export function defaultSteps(): InitStep[] {
                 client.dumpsCarryReplay = !!replay;
                 client.dumpsCarryBreadcrumbs = !!breadcrumbs;
                 // Before anything waits on the network, so an early exit can't lose it.
+                // Runs that are over are removed only once every recording they hold for a dump
+                // was kept; otherwise a later launch tries again.
                 void uploader
                     .keepEarlierReplays()
-                    .catch(() => undefined)
-                    .finally(() => runs?.sweep());
+                    .then((kept) => kept && runs.sweep())
+                    .catch(() => undefined);
                 void app
                     .whenReady()
                     .then(() => {

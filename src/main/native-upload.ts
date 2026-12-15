@@ -272,6 +272,10 @@ export class NativeUploader {
     private readonly runIds = new Map<string, string | null>();
     private readonly processTypes = new Map<string, string>();
     private waiting = 0;
+    /** Dumps a process-gone notification has already waited for. */
+    private readonly goneDumps = new Set<string>();
+    /** A recording could not be written since `keepEarlierReplays()` started. */
+    private keepFailed = false;
     /** Entries pruned this run: never brought back from another instance's copy. */
     private readonly pruned = new Set<string>();
     private chain: Promise<unknown> = Promise.resolve();
@@ -299,13 +303,15 @@ export class NativeUploader {
      * is sent, whichever launch sends it. Call it at startup, without waiting for the network or
      * for `uploadEarlierDumps()`.
      */
-    async keepEarlierReplays(): Promise<void> {
+    async keepEarlierReplays(): Promise<boolean> {
         await this.loaded;
         // Dumps past maxAgeMs are never sent, so their recordings aren't kept.
         const dumps = (await this.earlierDumps()).filter(
             (dump) => this.now() - dump.mtimeMs <= NATIVE_UPLOAD_LIMITS.maxAgeMs,
         );
+        this.keepFailed = false;
         await this.takeable(dumps);
+        return !this.keepFailed;
     }
 
     /** Send dumps left by earlier runs. Resolves how many were sent. */
@@ -421,10 +427,13 @@ export class NativeUploader {
                     sent += 1;
                 }
             }
-            if (
-                ready.some((dump) => this.attempted.has(dump.id)) &&
-                dumps.length === ready.length
-            ) {
+            // Each gone process waits for a dump of its own: two that went away together don't
+            // both stop at the first dump while the other's is still being written.
+            const own = ready.find(
+                (dump) => this.attempted.has(dump.id) && !this.goneDumps.has(dump.id),
+            );
+            if (own && dumps.length === ready.length) {
+                this.goneDumps.add(own.id);
                 return sent;
             }
             await this.sleep(500);
@@ -586,6 +595,7 @@ export class NativeUploader {
                 }
             });
         } catch (error) {
+            this.keepFailed = true;
             this.deps.logger.warn(`cannot keep the recording for crash dump ${id}`, error);
         } finally {
             await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
@@ -786,10 +796,13 @@ export class NativeUploader {
         }
         for (const [id, report] of Object.entries(disk.reports)) {
             const mine = this.state.reports[id];
+            // A final state (sent, skipped) beats `trying` whatever the clocks say: a dump is
+            // never tried again once one is recorded.
             const newer =
                 !mine ||
-                report.at > mine.at ||
-                (report.at === mine.at && mine.status === 'trying' && report.status !== 'trying');
+                (mine.status === 'trying' && report.status !== 'trying') ||
+                (report.at > mine.at &&
+                    (mine.status === 'trying') === (report.status === 'trying'));
             if (!this.pruned.has(id) && newer) {
                 this.state.reports[id] = report;
             }

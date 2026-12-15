@@ -661,6 +661,43 @@ describe('NativeUploader', () => {
         expect(test.posted[0].files[SEGMENT_FILES[0]]).toBe(PREVIOUS_SEGMENT);
     });
 
+    it('makes each gone process wait for a dump of its own', async () => {
+        const test = setup();
+        const uploader = test.uploader();
+        test.advance(10_000);
+        test.addDump(2, 2_000, 'completed', {}, test.mine);
+        const results = await Promise.all([uploader.onProcessGone(), uploader.onProcessGone()]);
+        expect(results.sort()).toEqual([0, 1]);
+        expect(test.posted).toHaveLength(1);
+        // The second waited until its deadline for another dump.
+        expect(test.logger.log).toHaveBeenCalledWith(
+            expect.stringContaining('no crash dump written since'),
+        );
+    });
+
+    it('keeps a dump sent once the clock went back after it was marked trying', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        test.writeRun();
+        test.fetch.mockImplementationOnce(async () => {
+            test.advance(-3_600_000);
+            return new Response('ok', { status: 200 });
+        });
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+        expect(test.state().reports[uuid(1)].status).toBe('sent');
+    });
+
+    it('reports a recording it could not keep, so runs are not swept yet', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        test.writeRun();
+        // Where recordings are staged is taken by a file: nothing can be written.
+        writeFileSync(join(test.root, 'native-upload-replays.tmp'), '');
+        expect(await test.uploader().keepEarlierReplays()).toBe(false);
+        rmSync(join(test.root, 'native-upload-replays.tmp'));
+        expect(await test.uploader().keepEarlierReplays()).toBe(true);
+    });
+
     it('takes over a claim left by a process that is gone', async () => {
         const test = setup();
         test.addDump(1, 60_000);
