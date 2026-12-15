@@ -165,6 +165,29 @@ describe('installNetworkBreadcrumbs', () => {
         },
     );
 
+    it('records a failed XMLHttpRequest the page retries as soon as it reaches DONE', () => {
+        const scope = fakeScope();
+        const record = vi.fn();
+        installNetworkBreadcrumbs(scope as never, record);
+        const xhr = new scope.XMLHttpRequest();
+        let retried = false;
+        xhr.addEventListener('readystatechange', () => {
+            if (!retried && xhr.readyState === 4 && xhr.status === 0) {
+                retried = true;
+                xhr.open('GET', 'https://api.test/retry');
+                xhr.send();
+            }
+        });
+        xhr.open('GET', 'https://api.test/first');
+        xhr.send();
+        xhr.finish(0, 'error');
+        xhr.finish(404);
+        expect(record.mock.calls.map(([crumb]) => [crumb.message, crumb.data])).toEqual([
+            ['Request failed: GET https://api.test/first', { error: 'Network error', api: 'xhr' }],
+            ['Request failed: GET https://api.test/retry', { status: 404, api: 'xhr' }],
+        ]);
+    });
+
     it('converts a URL argument once, so the request and its breadcrumb agree', async () => {
         const scope = fakeScope();
         const { open } = scope.XMLHttpRequest.prototype;

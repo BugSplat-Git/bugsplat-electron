@@ -67,15 +67,16 @@ describe('continueClock', () => {
 });
 
 describe('requestError', () => {
-    it('removes credentials, query and fragment from URLs in the error', () => {
-        expect(
-            requestError(
-                new Error('fetch https://alice:secret@example.com/api?token=x failed\nmore'),
-            ),
-        ).toBe('fetch https://example.com/api failed');
-        expect(requestError(Object.create(null))).toBe('Error');
-        expect(requestError('GET https://bob:pw@example.com/x#frag')).toBe(
-            'GET https://example.com/x',
+    it('keeps net error codes and plain messages, and only the name of anything else', () => {
+        expect(requestError(new Error('net::ERR_CONNECTION_REFUSED (-102) at /x?y=1'))).toBe(
+            'net::ERR_CONNECTION_REFUSED',
         );
+        expect(requestError(new TypeError('Failed to fetch'))).toBe('Failed to fetch');
+        expect(
+            requestError(new TypeError('fetch https://alice:secret password@example.com/api')),
+        ).toBe('TypeError');
+        expect(requestError(new Error('GET /api?token=PRIVATE failed'))).toBe('Error');
+        expect(requestError('GET https://bob:pw@example.com/x#frag')).toBe('Error');
+        expect(requestError(Object.create(null))).toBe('Error');
     });
 });

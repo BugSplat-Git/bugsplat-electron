@@ -115,12 +115,18 @@ export class BreadcrumbRecorder {
         this.options = options;
         this.disabled = false;
         if (options.beforeAdd) {
-            for (const kind of ['breadcrumb', 'log'] as const) {
-                this.lanes[kind] = this.lanes[kind].flatMap((entry) => {
-                    const kept = this.filter(kind, entry, entry.timeMs);
-                    const { seq, timeMs, lastTimeMs, repeat } = entry;
-                    return kept ? [{ kind, seq, timeMs, lastTimeMs, repeat, ...kept }] : [];
-                });
+            // As in add(): what the hook adds or logs while it runs is not recorded.
+            this.adding = true;
+            try {
+                for (const kind of ['breadcrumb', 'log'] as const) {
+                    this.lanes[kind] = this.lanes[kind].flatMap((entry) => {
+                        const kept = this.filter(kind, entry, entry.timeMs);
+                        const { seq, timeMs, lastTimeMs, repeat } = entry;
+                        return kept ? [{ kind, seq, timeMs, lastTimeMs, repeat, ...kept }] : [];
+                    });
+                }
+            } finally {
+                this.adding = false;
             }
         }
         if (context.directories) {
@@ -131,7 +137,10 @@ export class BreadcrumbRecorder {
                 session: this.session,
                 logger: context.logger,
                 snapshot: () => this.entries(),
-                clockOffsetMs: () => this.wallNow() - this.now(),
+                clock: () => {
+                    const clockAtMs = this.now();
+                    return { clockAtMs, clockOffsetMs: this.wallNow() - clockAtMs };
+                },
             });
             this.journal.start();
         }

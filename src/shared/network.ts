@@ -89,24 +89,34 @@ export function fetchArguments(args: unknown[]): unknown[] {
     }
 }
 
-/** The error name or message of a failed request, as recorded. Never throws. */
+const NET_ERROR = /net::ERR_[A-Z0-9_]+/;
+// Messages such as "Failed to fetch" or "fetch failed": words only, nothing a URL, a path, a
+// token or a password could hide in.
+const PLAIN_MESSAGE = /^[A-Za-z][A-Za-z ,.'-]{0,79}$/;
+
+/**
+ * What a failed request's error is recorded as: Chromium's `net::ERR_*` code, a plain-words
+ * message, or else only the error's name, since a message can carry the request's URL with its
+ * credentials or query. Never throws.
+ */
 export function requestError(error: unknown): string {
     try {
-        if (error instanceof Error || (typeof error === 'object' && error !== null)) {
-            const { name, message } = error as { name?: unknown; message?: unknown };
-            if (name === 'AbortError') {
-                return 'AbortError';
-            }
-            if (typeof message === 'string' && message) {
-                return withoutUrlSecrets(message.split('\n')[0]);
-            }
+        const { name, message } = (
+            typeof error === 'object' && error !== null ? error : { message: error }
+        ) as { name?: unknown; message?: unknown };
+        if (name === 'AbortError') {
+            return 'AbortError';
         }
-        return withoutUrlSecrets(String(error).split('\n')[0]);
+        const text = typeof message === 'string' ? message.split('\n')[0] : '';
+        const code = NET_ERROR.exec(text)?.[0];
+        if (code) {
+            return code;
+        }
+        if (PLAIN_MESSAGE.test(text)) {
+            return text;
+        }
+        return typeof name === 'string' && /^[A-Za-z]\w{0,39}$/.test(name) ? name : 'Error';
     } catch {
         return 'Error';
     }
-}
-
-function withoutUrlSecrets(text: string): string {
-    return text.replace(/\w+:\/\/[^\s'"<>]+/g, (url) => urlWithoutQuery(url));
 }

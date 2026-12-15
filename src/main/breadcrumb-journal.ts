@@ -32,15 +32,22 @@ interface JournalHeader extends BreadcrumbSession {
     format: typeof JOURNAL_FORMAT;
     version: 1;
     generation: number;
+    clockAtMs?: number;
     clockOffsetMs?: number;
 }
 
 /**
- * Each journal line carries the wall clock minus the session clock when it was written, so a
- * cutoff taken from the wall clock (a dump's modification time) can be compared with entry
- * times after the wall clock was changed mid-session.
+ * The clocks when a journal line was written: the session time, and the wall clock minus the
+ * session clock. A wall-clock time (a dump's modification time) is turned into session time
+ * through the offset that was in effect at that time, even if the wall clock was changed
+ * before or after it.
  */
-type JournalLine = BreadcrumbEntry & { clockOffsetMs?: number };
+export interface JournalClock {
+    clockAtMs: number;
+    clockOffsetMs: number;
+}
+
+type JournalLine = BreadcrumbEntry & Partial<JournalClock>;
 
 /** Keep the newest entries of each kind within the caps, ordered for a reader. */
 export function capAndOrder(entries: Iterable<BreadcrumbEntry>): BreadcrumbEntry[] {
@@ -116,8 +123,8 @@ export interface BreadcrumbJournalOptions {
     snapshot: () => BreadcrumbEntry[];
     /** Lines per file before the other file is started with a snapshot. */
     maxLines?: number;
-    /** The wall clock minus the session clock, now. */
-    clockOffsetMs?: () => number;
+    /** The session time now, and the wall clock minus the session clock. */
+    clock?: () => JournalClock;
 }
 
 /**
@@ -149,7 +156,7 @@ export class BreadcrumbJournal {
     }
 
     write(entry: BreadcrumbEntry): void {
-        const line: JournalLine = { ...entry, clockOffsetMs: this.clockOffset() };
+        const line: JournalLine = { ...entry, ...this.clock() };
         this.pending.push(`${JSON.stringify(line)}\n`);
         if (!this.scheduled) {
             this.scheduled = true;
@@ -179,11 +186,11 @@ export class BreadcrumbJournal {
         this.enqueue(() => fs.appendFile(path, text));
     }
 
-    private clockOffset(): number | undefined {
+    private clock(): Partial<JournalClock> {
         try {
-            return this.options.clockOffsetMs?.();
+            return this.options.clock?.() ?? {};
         } catch {
-            return undefined;
+            return {};
         }
     }
 
@@ -198,7 +205,7 @@ export class BreadcrumbJournal {
             version: 1,
             generation: this.generation,
             ...this.options.session,
-            clockOffsetMs: this.clockOffset(),
+            ...this.clock(),
         };
         this.generation += 1;
         const entries = this.options.snapshot();
@@ -246,7 +253,7 @@ function isEntry(value: unknown): value is BreadcrumbEntry {
 export interface ReadBreadcrumbsOptions {
     /**
      * Only entries that started by this wall-clock time (Unix ms), and nothing from a session
-     * that started after it. It is compared through the latest clock offset the session wrote.
+     * that started after it. It is compared through the clock offset in effect at that time.
      */
     until?: number;
 }
@@ -289,27 +296,50 @@ async function readJournal(directory: string): Promise<JournalFile[]> {
     return files;
 }
 
-/** The wall clock minus the session clock when the session last wrote; 0 if never noted. */
-function latestClockOffset(files: readonly JournalFile[]): number {
-    let offset = 0;
+/** The clocks each line of the session was written with, in the order it wrote them. */
+function clockReadings(files: readonly JournalFile[]): JournalClock[] {
+    const readings: JournalClock[] = [];
     for (const file of files) {
         for (const line of [file.header, ...file.lines]) {
-            const value = (line as { clockOffsetMs?: unknown } | null)?.clockOffsetMs;
-            if (typeof value === 'number' && Number.isFinite(value)) {
-                offset = value;
+            const { clockAtMs, clockOffsetMs } = (line ?? {}) as Partial<Record<string, unknown>>;
+            if (
+                typeof clockAtMs === 'number' &&
+                Number.isFinite(clockAtMs) &&
+                typeof clockOffsetMs === 'number' &&
+                Number.isFinite(clockOffsetMs)
+            ) {
+                readings.push({ clockAtMs, clockOffsetMs });
             }
         }
     }
-    return offset;
+    return readings;
 }
 
 /**
- * The wall clock minus the session clock when the run that wrote a journal directory last
- * wrote to it, to compare its session times with wall-clock times such as a dump's
- * modification time. 0 when there is none. Never throws.
+ * A wall-clock time as session time, through the offset in effect when it was that time: the
+ * first stretch between two readings it falls in on that stretch's offset. Otherwise (before
+ * the first reading, or none) through the latest offset, or with the clocks taken to agree.
  */
-export async function readBreadcrumbClockOffset(directory: string): Promise<number> {
-    return latestClockOffset(await readJournal(directory).catch(() => []));
+function toSessionTime(wallMs: number, readings: readonly JournalClock[]): number {
+    for (const [index, reading] of readings.entries()) {
+        const sessionMs = wallMs - reading.clockOffsetMs;
+        const next = readings[index + 1];
+        if (sessionMs >= reading.clockAtMs && (!next || sessionMs < next.clockAtMs)) {
+            return sessionMs;
+        }
+    }
+    return wallMs - (readings.at(-1)?.clockOffsetMs ?? 0);
+}
+
+/**
+ * A wall-clock time, such as a dump's modification time, on the session clock of the run that
+ * wrote a journal directory, through the wall clock that run saw at that time. Never throws.
+ */
+export async function readBreadcrumbSessionTime(
+    directory: string,
+    wallMs: number,
+): Promise<number> {
+    return toSessionTime(wallMs, clockReadings(await readJournal(directory).catch(() => [])));
 }
 
 /** Read a journal directory back into the file a report carries. Never throws; `[]` when empty. */
@@ -322,9 +352,10 @@ export async function readBreadcrumbDirectory(
         return [];
     }
     const session = files[files.length - 1].header;
-    // The cutoff in session-clock terms, through the offset the session wrote last.
-    const offset = latestClockOffset(files);
-    const until = options.until === undefined ? undefined : options.until - offset;
+    const until =
+        options.until === undefined
+            ? undefined
+            : toSessionTime(options.until, clockReadings(files));
     if (until !== undefined && session.sessionStartMs > until) {
         return [];
     }

@@ -6,9 +6,9 @@ import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import type { Logger } from '../shared/logger';
 import {
-    readBreadcrumbClockOffset,
     readBreadcrumbDirectory,
     readBreadcrumbRunStart,
+    readBreadcrumbSessionTime,
 } from './breadcrumb-journal';
 import { readMinidumpUploadInfo } from './minidump';
 import type { FetchLike } from './options';
@@ -284,17 +284,22 @@ export class NativeUploader {
             replayStart === startedAt ? this.deps.previousReplayDirectory : null;
         const breadcrumbsDirectory =
             breadcrumbsStart === startedAt ? this.deps.previousBreadcrumbsDirectory : null;
-        // The run's start on the wall clock it last saw, as dump times are, so a clock change
-        // during that run doesn't put its own dumps before its start.
-        const clockOffset = breadcrumbsDirectory
-            ? await readBreadcrumbClockOffset(breadcrumbsDirectory)
-            : 0;
-        // Dumps past maxAgeMs are never sent, so their recordings aren't kept.
-        const fromPreviousRun = (await this.earlierDumps()).filter(
-            (dump) =>
-                dump.mtimeMs >= startedAt + clockOffset &&
-                this.now() - dump.mtimeMs <= NATIVE_UPLOAD_LIMITS.maxAgeMs,
-        );
+        // Dump times on that run's session clock, so a clock change during the run doesn't put
+        // its own dumps before its start.
+        const sessionTime = (wallMs: number) =>
+            breadcrumbsDirectory
+                ? readBreadcrumbSessionTime(breadcrumbsDirectory, wallMs)
+                : Promise.resolve(wallMs);
+        const fromPreviousRun: Dump[] = [];
+        for (const dump of await this.earlierDumps()) {
+            if (
+                (await sessionTime(dump.mtimeMs)) >= startedAt &&
+                // Dumps past maxAgeMs are never sent, so their recordings aren't kept.
+                this.now() - dump.mtimeMs <= NATIVE_UPLOAD_LIMITS.maxAgeMs
+            ) {
+                fromPreviousRun.push(dump);
+            }
+        }
         if (!fromPreviousRun.length) {
             return;
         }

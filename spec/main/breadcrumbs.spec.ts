@@ -145,6 +145,19 @@ describe('BreadcrumbRecorder', () => {
         expect(entry).toEqual(expect.objectContaining({ repeat: 2, truncated: true }));
     });
 
+    it('does not recurse when beforeAdd adds while filtering the early entries', () => {
+        const { crumbs, configure } = recorder({
+            beforeAdd: (b) => {
+                crumbs.add('breadcrumb', b.message);
+                return b;
+            },
+        });
+        crumbs.add('breadcrumb', 'early');
+        configure();
+        const entries = read(crumbs.attachments()).entries;
+        expect(entries.map((e) => [e.message, e.repeat])).toEqual([['early', 1]]);
+    });
+
     it('keeps the changes beforeAdd makes in place when it returns nothing', () => {
         const { crumbs, configure } = recorder({
             beforeAdd: (b) => {
@@ -289,6 +302,27 @@ describe('BreadcrumbRecorder', () => {
         expect(
             await readBreadcrumbDirectory(directory, { until: sessionStartMs() + wallOffset - 1 }),
         ).toEqual([]);
+    });
+
+    it('keeps what followed a dump out after a later clock change', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'bugsplat-breadcrumbs-'));
+        const directory = join(root, 'breadcrumbs');
+        let wallOffset = 0;
+        const { crumbs, configure, tick } = recorder({}, directory, () => wallOffset);
+        configure();
+        crumbs.add('breadcrumb', 'before the crash');
+        await crumbs.flush();
+        const crashedAt = read(crumbs.attachments()).entries[0].timeMs + 500;
+        tick(5000);
+        // The run went on, then the wall clock was set back an hour.
+        wallOffset = -3_600_000;
+        crumbs.add('breadcrumb', 'after the crash');
+        await crumbs.flush();
+        expect(
+            read(await readBreadcrumbDirectory(directory, { until: crashedAt })).entries.map(
+                (e) => e.message,
+            ),
+        ).toEqual(['before the crash']);
     });
 
     it('keeps a repeated entry as it was at the cutoff', async () => {

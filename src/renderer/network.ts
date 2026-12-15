@@ -113,45 +113,46 @@ export function installNetworkBreadcrumbs(
         // The request each send() started. Its outcome is noted as soon as it is known, by
         // capturing listeners, which run before the page's own handlers on the request, so a
         // handler that open()s the same object for the next request can't change it first.
-        const sends = new WeakMap<XMLHttpRequest, { target?: Target; noted: boolean }>();
+        type Send = { target?: Target; noted: boolean };
+        const sends = new WeakMap<XMLHttpRequest, Send>();
+        // A send that reached DONE without a status: its error, timeout or abort event follows,
+        // even if a page handler has started the next request in between.
+        const failing = new WeakMap<XMLHttpRequest, Send>();
         const watch = (xhr: XMLHttpRequest): void => {
-            const settle = (outcome: () => RequestOutcome | null) => () => {
-                const current = sends.get(xhr);
+            const settle = (current: Send | undefined, result: RequestOutcome): void => {
                 if (!current || current.noted) {
                     return;
                 }
-                const result = outcome();
-                if (result) {
-                    current.noted = true;
-                    if (current.target) {
-                        note(current.target, result, 'xhr');
-                    }
+                current.noted = true;
+                if (current.target) {
+                    note(current.target, result, 'xhr');
                 }
+            };
+            const fail = (error: string) => () => {
+                const current = failing.get(xhr) ?? sends.get(xhr);
+                failing.delete(xhr);
+                settle(current, { error });
             };
             // A response sets a status before readystatechange reports DONE; a failure leaves
             // it 0 and fires error, timeout or abort next.
             xhr.addEventListener(
                 'readystatechange',
-                settle(() =>
-                    xhr.readyState === 4 && xhr.status > 0 ? { status: xhr.status } : null,
-                ),
+                () => {
+                    if (xhr.readyState !== 4) {
+                        return;
+                    }
+                    const current = sends.get(xhr);
+                    if (xhr.status > 0) {
+                        settle(current, { status: xhr.status });
+                    } else if (current && !current.noted) {
+                        failing.set(xhr, current);
+                    }
+                },
                 CAPTURE,
             );
-            xhr.addEventListener(
-                'error',
-                settle(() => ({ error: 'Network error' })),
-                CAPTURE,
-            );
-            xhr.addEventListener(
-                'timeout',
-                settle(() => ({ error: 'Timeout' })),
-                CAPTURE,
-            );
-            xhr.addEventListener(
-                'abort',
-                settle(() => ({ error: 'AbortError' })),
-                CAPTURE,
-            );
+            xhr.addEventListener('error', fail('Network error'), CAPTURE);
+            xhr.addEventListener('timeout', fail('Timeout'), CAPTURE);
+            xhr.addEventListener('abort', fail('AbortError'), CAPTURE);
         };
         const open = prototype.open;
         const send = prototype.send;

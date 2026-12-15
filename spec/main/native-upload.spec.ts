@@ -73,7 +73,7 @@ function writeJournal(directory: string, sessionStartMs: number, clockOffsetMs?:
             level: 'info',
             category: 'ui',
             message: `step ${seq}`,
-            clockOffsetMs,
+            ...(clockOffsetMs === undefined ? {} : { clockAtMs: timeMs, clockOffsetMs }),
         });
     writeFileSync(
         join(directory, 'breadcrumbs-0.ndjson'),
@@ -85,7 +85,9 @@ function writeJournal(directory: string, sessionStartMs: number, clockOffsetMs?:
                 generation: 0,
                 sdkVersion: '1.2.3',
                 sessionStartMs,
-                clockOffsetMs,
+                ...(clockOffsetMs === undefined
+                    ? {}
+                    : { clockAtMs: sessionStartMs, clockOffsetMs }),
             }),
             entry(1, NOW - 600_000),
             entry(2, NOW - 30_000),
