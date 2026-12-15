@@ -23,6 +23,8 @@ export const NATIVE_UPLOAD_LIMITS = {
     processGoneWaitMs: 15_000,
     /** A dump written less than this long ago may still be in progress. */
     settleMs: 1_000,
+    /** With `rateLimit`, as Crashpad does: no upload within this long of the last attempt. */
+    rateLimitIntervalMs: 60 * 60 * 1000,
     /** Wait after the app is ready before sending dumps from earlier runs. */
     startupDelayMs: 3_000,
 } as const;
@@ -46,6 +48,8 @@ interface ReportState {
 interface UploadState {
     version: 1;
     reports: Record<string, ReportState>;
+    /** When an upload was last attempted, for `rateLimit`. */
+    lastAttemptAt?: number;
 }
 
 export interface NativeUploaderDeps {
@@ -53,6 +57,8 @@ export interface NativeUploaderDeps {
     statePath: string;
     submitUrl: string;
     compress: boolean;
+    /** `native.rateLimit`: the throttle Crashpad would apply, now that the SDK uploads. */
+    rateLimit?: boolean;
     fetch: FetchLike;
     logger: Logger;
     currentReplay: () => Promise<BugSplatAttachment[]>;
@@ -134,6 +140,7 @@ export class NativeUploader {
     private readonly attempted = new Set<string>();
     private chain: Promise<unknown> = Promise.resolve();
     private saving: Promise<void> = Promise.resolve();
+    private prepared: Promise<void> = Promise.resolve();
     private readonly now: () => number;
     private readonly sleep: (ms: number) => Promise<void>;
 
@@ -145,25 +152,42 @@ export class NativeUploader {
         this.loaded = this.load();
     }
 
-    /** Send dumps left by earlier runs. Resolves how many were sent. */
-    async uploadEarlierDumps(): Promise<number> {
-        await this.loaded;
-        const candidates = (await listDumps(this.deps.databasePath)).filter(
-            (dump) => dump.mtimeMs < this.launchedAt && this.isPending(dump.id),
+    private earlierDumps(): Promise<Dump[]> {
+        return listDumps(this.deps.databasePath).then((dumps) =>
+            dumps.filter((dump) => dump.mtimeMs < this.launchedAt && this.isPending(dump.id)),
         );
-        // The previous run's recording is replaced at the next launch, so it is kept with each
-        // dump that run wrote until that dump is sent, whichever launch sends it.
+    }
+
+    /**
+     * Keep the previous run's recording with each dump that run wrote, until that dump is sent,
+     * whichever launch sends it: the next launch replaces the recording. Call it at startup,
+     * without waiting for the network or for `uploadEarlierDumps()`.
+     */
+    async keepEarlierReplays(): Promise<void> {
+        await this.loaded;
         const previous = this.deps.previousReplayDirectory;
-        const startedAt = previous ? await readReplayRunStart(previous) : null;
-        const fromPreviousRun = candidates.filter(
+        if (!previous) {
+            return;
+        }
+        const startedAt = await readReplayRunStart(previous);
+        const fromPreviousRun = (await this.earlierDumps()).filter(
             (dump) => startedAt !== null && dump.mtimeMs >= startedAt,
         );
-        if (previous && fromPreviousRun.length) {
-            const recording = await readReplayDirectory(previous);
+        if (!fromPreviousRun.length) {
+            return;
+        }
+        const recording = await readReplayDirectory(previous);
+        await this.preparing(async () => {
             for (const dump of fromPreviousRun) {
                 await this.keepReplay(dump.id, recording);
             }
-        }
+        });
+    }
+
+    /** Send dumps left by earlier runs. Resolves how many were sent. */
+    async uploadEarlierDumps(): Promise<number> {
+        await this.keepEarlierReplays();
+        const candidates = await this.earlierDumps();
         let sent = 0;
         let tried = 0;
         for (const dump of candidates) {
@@ -187,23 +211,28 @@ export class NativeUploader {
     watch(): () => void {
         let timer: ReturnType<typeof setTimeout> | undefined;
         let watcher: FSWatcher | null = null;
+        const scan = (): void => {
+            clearTimeout(timer);
+            timer = setTimeout(
+                () => void this.uploadNewDumps().catch(() => undefined),
+                NATIVE_UPLOAD_LIMITS.settleMs,
+            );
+        };
         try {
             watcher = watchFiles(this.deps.databasePath, { recursive: true }, (_event, name) => {
                 const path = String(name ?? '');
                 if (!path.endsWith('.dmp') || path.split(/[\\/]/)[0] === 'new') {
                     return;
                 }
-                clearTimeout(timer);
-                timer = setTimeout(
-                    () => void this.uploadNewDumps().catch(() => undefined),
-                    NATIVE_UPLOAD_LIMITS.settleMs,
-                );
+                scan();
             });
             watcher.on('error', () => watcher?.close());
             watcher.unref();
         } catch (error) {
             this.deps.logger.warn('cannot watch for new crash dumps', error);
         }
+        // A dump written this run before the watcher started raises no event.
+        scan();
         return () => {
             clearTimeout(timer);
             watcher?.close();
@@ -269,20 +298,34 @@ export class NativeUploader {
      * Save the recording as it is now for each dump in the batch, before any of them waits
      * behind an upload while later activity replaces it.
      */
-    private async keepCurrentReplay(dumps: readonly Dump[]): Promise<void> {
-        const fresh: Dump[] = [];
-        for (const dump of dumps) {
-            if (!(await this.keptReplay(dump.id))) {
-                fresh.push(dump);
+    private keepCurrentReplay(dumps: readonly Dump[]): Promise<void> {
+        return this.preparing(async () => {
+            const fresh: Dump[] = [];
+            for (const dump of dumps) {
+                if (!(await this.keptReplay(dump.id))) {
+                    fresh.push(dump);
+                }
             }
-        }
-        if (!fresh.length) {
-            return;
-        }
-        const recording = await this.deps.currentReplay().catch(() => [] as BugSplatAttachment[]);
-        for (const dump of fresh) {
-            await this.keepReplay(dump.id, recording);
-        }
+            if (!fresh.length) {
+                return;
+            }
+            const recording = await this.deps
+                .currentReplay()
+                .catch(() => [] as BugSplatAttachment[]);
+            for (const dump of fresh) {
+                await this.keepReplay(dump.id, recording);
+            }
+        });
+    }
+
+    /**
+     * Recordings are kept one batch at a time, so the watcher and onProcessGone() can't both
+     * write a recording for the same dump; each kept recording is checked and written whole.
+     */
+    private preparing(task: () => Promise<void>): Promise<void> {
+        const run = this.prepared.then(task);
+        this.prepared = run.catch(() => undefined);
+        return run;
     }
 
     private get replayRoot(): string {
@@ -371,6 +414,19 @@ export class NativeUploader {
             return false;
         }
         this.attempted.add(dump.id);
+        const last = this.state.lastAttemptAt;
+        if (
+            this.deps.rateLimit &&
+            last !== undefined &&
+            this.now() - last < NATIVE_UPLOAD_LIMITS.rateLimitIntervalMs
+        ) {
+            this.deps.logger.log(
+                `crash dump ${dump.id} was not sent: rateLimit allows one an hour`,
+            );
+            await this.mark(dump.id, 'skipped', runs - 1);
+            return false;
+        }
+        this.state.lastAttemptAt = this.now();
         await this.mark(dump.id, 'trying', runs);
         const attachments = (await this.keptReplay(dump.id)) ?? [];
         const form = buildUploadForm(

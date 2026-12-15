@@ -34,7 +34,8 @@ const PREVIOUS_MANIFEST = JSON.stringify({
     height: 600,
     files: [SEGMENT_FILES[0]],
 });
-const PREVIOUS_SEGMENT = '{"type":4,"data":{"width":800,"height":600},"timestamp":1}\n';
+const PREVIOUS_SEGMENT =
+    '{"type":4,"data":{"width":800,"height":600},"timestamp":1}\n{"type":2,"data":{},"timestamp":2}\n';
 const uuid = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
 
 const parameters = {
@@ -59,7 +60,7 @@ interface Posted {
     gzip: boolean;
 }
 
-function setup(options: { compress?: boolean; replay?: boolean } = {}) {
+function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: boolean } = {}) {
     const root = mkdtempSync(join(tmpdir(), 'bugsplat-native-'));
     const database = join(root, 'Crashpad');
     const previous = join(root, 'replay-previous');
@@ -120,6 +121,7 @@ function setup(options: { compress?: boolean; replay?: boolean } = {}) {
             statePath,
             submitUrl: 'https://fred.bugsplat.com/post/electron/v2/crash.php',
             compress: options.compress ?? true,
+            rateLimit: options.rateLimit,
             fetch: fetch as never,
             logger,
             currentReplay,
@@ -391,6 +393,35 @@ describe('NativeUploader', () => {
         }
         expect(test.posted).toHaveLength(1);
         expect(test.posted[0].files[REPLAY_MANIFEST]).toBe('{"current":true}');
+    });
+
+    it('sends a dump written this run before the watcher started', async () => {
+        const test = setup();
+        const uploader = test.uploader();
+        test.addDump(4, 0);
+        const stop = uploader.watch();
+        try {
+            const deadline = Date.now() + 5_000;
+            while (!test.posted.length && Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+        } finally {
+            stop();
+        }
+        expect(test.posted.map((post) => post.files.upload_file_minidump)).toEqual([
+            `${uuid(4)}.dmp`,
+        ]);
+    });
+
+    it('with rateLimit, sends one dump an hour and skips the rest, as Crashpad does', async () => {
+        const test = setup({ rateLimit: true });
+        test.addDump(1, 60_000);
+        test.addDump(2, 120_000);
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+        expect(test.state().reports[uuid(2)].status).toBe('skipped');
+        test.advance(NATIVE_UPLOAD_LIMITS.rateLimitIntervalMs);
+        test.addDump(3, 1_000);
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
     });
 
     it('stops looking for a dump that never appears', async () => {
