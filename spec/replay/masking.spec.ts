@@ -25,6 +25,7 @@ function recordPage(maskAllInputs: boolean) {
             record,
             setTimeout: () => undefined,
             clearTimeout: () => undefined,
+            now: () => 0,
         },
     );
     recorder.start();

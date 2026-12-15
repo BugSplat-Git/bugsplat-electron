@@ -203,10 +203,11 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
 
     const fromCrashpad = (request: CapturedRequest): boolean =>
         /^Crashpad\//.test(String(request.headers['user-agent'] ?? ''));
-    const replayOff = { extraEnv: { BUGSPLAT_REPLAY: '0' } };
+    // Replay and breadcrumbs off: Crashpad uploads native crashes itself, right away.
+    const crashpadUploads = { extraEnv: { BUGSPLAT_REPLAY: '0', BUGSPLAT_BREADCRUMBS: '0' } };
 
     it('main-crash: native crash in main uploads a minidump with identity crash keys', async () => {
-        launch('main-crash', replayOff);
+        launch('main-crash', crashpadUploads);
         const crash = await crashpad.waitFor();
         expect(fromCrashpad(crash)).toBe(true);
         expect(Object.keys(crash.files)).toEqual(['upload_file_minidump']);
@@ -255,7 +256,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
     it.skipIf(!existsSync(exampleAddon))(
         'addon-crash: native addon crash uploads a minidump',
         async () => {
-            launch('addon-crash', replayOff);
+            launch('addon-crash', crashpadUploads);
             const crash = await crashpad.waitFor();
             expectProcessType(crash, 'browser');
             expect(crash.files.upload_file_minidump?.magic).toBe('MDMP');

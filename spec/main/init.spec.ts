@@ -50,8 +50,13 @@ describe('init', () => {
         });
         afterEach(() => vi.mocked(app.getPath).mockImplementation(() => '/tmp/fake'));
 
-        it('leaves Crashpad uploading, and creates no uploader, when replay is off', () => {
-            const client = init({ database: 'fred', main: quiet, logger: null });
+        it('leaves Crashpad uploading, and creates no uploader, with replay and breadcrumbs off', () => {
+            const client = init({
+                database: 'fred',
+                breadcrumbs: false,
+                main: quiet,
+                logger: null,
+            });
             expect(startOptions().uploadToServer).toBe(true);
             expect(app.setPath).not.toHaveBeenCalled();
             expect(client.nativeUploader).toBeNull();

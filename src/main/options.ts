@@ -421,7 +421,6 @@ export function breadcrumbsOnNativeCrashes(options: ResolvedOptions): boolean {
 /** Whether dumps the SDK uploads carry the replay recording. */
 export function replayOnNativeCrashes(options: ResolvedOptions): boolean {
     return usesSdkNativeUpload(options) && options.replay !== false;
-    );
 }
 
 export function resolveOptions(
