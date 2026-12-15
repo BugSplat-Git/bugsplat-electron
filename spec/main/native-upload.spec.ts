@@ -324,6 +324,14 @@ describe('NativeUploader', () => {
         expect(test.state().reports[uuid(1)].status).toBe('skipped');
     });
 
+    it('keeps no recording for a dump too old to send', async () => {
+        const test = setup();
+        test.addDump(1, NATIVE_UPLOAD_LIMITS.maxAgeMs + DAY);
+        test.writePrevious(NATIVE_UPLOAD_LIMITS.maxAgeMs + 2 * DAY);
+        await test.uploader().keepEarlierReplays();
+        expect(existsSync(join(test.root, 'native-upload-replays', uuid(1)))).toBe(false);
+    });
+
     it('retries with backoff, keeps the dump for the next launch, then gives up', async () => {
         const test = setup();
         test.addDump(1, 60_000);
@@ -388,6 +396,27 @@ describe('NativeUploader', () => {
         ]);
         expect(test.state().reports[uuid(1)].status).toBe('sent');
         expect(test.state().reports[uuid(2)].status).toBe('sent');
+    });
+
+    it('keeps a dump another instance sent in the same millisecond it was marked trying', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        const statePath = join(test.root, 'native-uploads.json');
+        const write = (status: string) =>
+            writeFileSync(
+                statePath,
+                JSON.stringify({
+                    version: 1,
+                    reports: { [uuid(1)]: { status, runs: 1, at: NOW } },
+                }),
+            );
+        write('trying');
+        const uploader = test.uploader();
+        await uploader.keepEarlierReplays();
+        write('sent');
+        expect(await uploader.uploadEarlierDumps()).toBe(0);
+        expect(test.posted).toHaveLength(0);
+        expect(test.state().reports[uuid(1)].status).toBe('sent');
     });
 
     it('leaves a dump to the live instance that claimed it, and its claim in place', async () => {
