@@ -69,7 +69,7 @@ export interface WatchdogConfig {
     replayDirectory?: string;
     /** Breadcrumbs journal directory, attached the same way. */
     breadcrumbsDirectory?: string;
-    /** `ReplayController.runId`, saved with a pending report to match the recording later. */
+    /** This run's id, saved with a pending report to find its recording and breadcrumbs later. */
     replayRunId?: string;
 }
 

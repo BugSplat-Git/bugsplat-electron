@@ -1,5 +1,5 @@
 import type { BugSplatAttachment } from 'bugsplat';
-import { mkdirSync, renameSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import {
     BREADCRUMB_LIMITS,
     fitBreadcrumb,
@@ -22,9 +22,9 @@ const RECORDER_KEY = Symbol.for('@bugsplat/electron/breadcrumbs');
 
 type GlobalWithRecorder = typeof globalThis & { [RECORDER_KEY]?: BreadcrumbRecorder };
 
-export interface BreadcrumbDirectories {
-    directory: string;
-    previousDirectory: string;
+/** The breadcrumbs journal of a run: `breadcrumbs` in its run directory. */
+export function breadcrumbsDirectoryOf(runDirectory: string): string {
+    return join(runDirectory, 'breadcrumbs');
 }
 
 /**
@@ -41,7 +41,7 @@ export class BreadcrumbRecorder {
     private options: ResolvedBreadcrumbOptions | null = null;
     private disabled = false;
     private journal: BreadcrumbJournal | null = null;
-    private directories: BreadcrumbDirectories | null = null;
+    private journalDirectory: string | undefined;
     private adding = false;
     private logger: Logger | null = null;
     private sdkVersion = '';
@@ -58,11 +58,7 @@ export class BreadcrumbRecorder {
     }
 
     get directory(): string | undefined {
-        return this.directories?.directory;
-    }
-
-    get previousDirectory(): string | undefined {
-        return this.directories?.previousDirectory;
+        return this.journalDirectory;
     }
 
     get enabled(): boolean {
@@ -97,7 +93,8 @@ export class BreadcrumbRecorder {
         context: {
             sdkVersion: string;
             logger: Logger;
-            directories?: BreadcrumbDirectories;
+            /** This run's journal directory; without one, breadcrumbs are kept in memory only. */
+            directory?: string;
         },
     ): void {
         this.sdkVersion = context.sdkVersion;
@@ -106,10 +103,6 @@ export class BreadcrumbRecorder {
             this.disabled = true;
             this.lanes.breadcrumb = [];
             this.lanes.log = [];
-            // An earlier run's journal must not be taken for this run's at the next launch.
-            if (context.directories) {
-                removeDirectories(context.directories, context.logger);
-            }
             return;
         }
         this.options = options;
@@ -129,11 +122,11 @@ export class BreadcrumbRecorder {
                 this.adding = false;
             }
         }
-        if (context.directories) {
-            this.directories = context.directories;
-            prepareDirectory(context.directories, context.logger);
+        if (context.directory) {
+            // The run's own directory: the journal never shares it with another run.
+            this.journalDirectory = context.directory;
             this.journal = new BreadcrumbJournal({
-                directory: context.directories.directory,
+                directory: context.directory,
                 session: this.session,
                 logger: context.logger,
                 snapshot: () => this.entries(),
@@ -245,33 +238,6 @@ function sameContent(
         entry.message === next.message &&
         sameData(entry.data, next.data)
     );
-}
-
-/** Move the previous run's breadcrumbs aside, as replay does with its recording. */
-function prepareDirectory({ directory, previousDirectory }: BreadcrumbDirectories, logger: Logger) {
-    try {
-        rmSync(previousDirectory, { recursive: true, force: true });
-        try {
-            renameSync(directory, previousDirectory);
-        } catch {
-            rmSync(directory, { recursive: true, force: true });
-        }
-        mkdirSync(directory, { recursive: true });
-    } catch (error) {
-        logger.warn(`breadcrumbs: cannot prepare ${directory}`, error);
-    }
-}
-
-function removeDirectories(
-    { directory, previousDirectory }: BreadcrumbDirectories,
-    logger: Logger,
-) {
-    try {
-        rmSync(directory, { recursive: true, force: true });
-        rmSync(previousDirectory, { recursive: true, force: true });
-    } catch (error) {
-        logger.warn(`breadcrumbs: cannot remove ${directory}`, error);
-    }
 }
 
 /** The breadcrumbs of this process, shared by every copy of the SDK loaded into it. */

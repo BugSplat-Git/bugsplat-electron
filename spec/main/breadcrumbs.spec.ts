@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -48,9 +48,7 @@ function recorder(
             {
                 sdkVersion: '1.2.3',
                 logger: logger(),
-                directories: directory
-                    ? { directory, previousDirectory: `${directory}-previous` }
-                    : undefined,
+                directory,
             },
         );
     return { crumbs, configure, base, tick: (ms: number) => (now += ms) };
@@ -218,20 +216,19 @@ describe('BreadcrumbRecorder', () => {
         ]);
     });
 
-    it("removes an earlier run's journal when breadcrumbs are off", async () => {
+    it('keeps the journals of two concurrent instances apart', async () => {
         const root = mkdtempSync(join(tmpdir(), 'bugsplat-breadcrumbs-'));
-        const directory = join(root, 'breadcrumbs');
-        const { crumbs, configure } = recorder({}, directory);
-        configure();
-        crumbs.add('breadcrumb', 'enabled run');
-        await crumbs.flush();
-        crumbs.configure(false, {
-            sdkVersion: '1.2.3',
-            logger: logger(),
-            directories: { directory, previousDirectory: `${directory}-previous` },
-        });
-        expect(existsSync(directory)).toBe(false);
-        expect(existsSync(`${directory}-previous`)).toBe(false);
+        const first = recorder({}, join(root, 'runs', 'a', 'breadcrumbs'));
+        const second = recorder({}, join(root, 'runs', 'b', 'breadcrumbs'));
+        first.configure();
+        second.configure();
+        first.crumbs.add('breadcrumb', 'first instance');
+        second.crumbs.add('breadcrumb', 'second instance');
+        await Promise.all([first.crumbs.flush(), second.crumbs.flush()]);
+        const messages = async (directory: string) =>
+            read(await readBreadcrumbDirectory(directory)).entries.map((e) => e.message);
+        expect(await messages(first.crumbs.directory!)).toEqual(['first instance']);
+        expect(await messages(second.crumbs.directory!)).toEqual(['second instance']);
     });
 
     it('starts the other journal file with a snapshot when the current one is full', async () => {
@@ -352,24 +349,6 @@ describe('BreadcrumbRecorder', () => {
             await readBreadcrumbDirectory(only, { until: firstTime + 6000 }),
         ).entries;
         expect(spanning).toEqual(expect.objectContaining({ repeat: 1, lastTimeMs: firstTime }));
-    });
-
-    it('moves the previous run aside at startup', async () => {
-        const root = mkdtempSync(join(tmpdir(), 'bugsplat-breadcrumbs-'));
-        const directory = join(root, 'breadcrumbs');
-        const first = recorder({}, directory);
-        first.configure();
-        first.crumbs.add('breadcrumb', 'first run');
-        await first.crumbs.flush();
-        const second = recorder({}, directory);
-        second.configure();
-        await second.crumbs.flush();
-        expect(
-            read(await readBreadcrumbDirectory(`${directory}-previous`)).entries.map(
-                (e) => e.message,
-            ),
-        ).toEqual(['first run']);
-        expect(await readBreadcrumbDirectory(directory)).toEqual([]);
     });
 });
 

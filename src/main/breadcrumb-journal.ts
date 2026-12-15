@@ -258,23 +258,6 @@ export interface ReadBreadcrumbsOptions {
     until?: number;
 }
 
-/** When the run that wrote a journal directory started (Unix ms), or null if there is none. */
-export async function readBreadcrumbRunStart(directory: string): Promise<number | null> {
-    let latest: JournalHeader | null = null;
-    for (const name of JOURNAL_FILES) {
-        const text = await fs.readFile(join(directory, name), 'utf8').catch(() => '');
-        const header = parseLine(text.split('\n')[0]) as JournalHeader | null;
-        if (
-            header?.format === JOURNAL_FORMAT &&
-            header.version === 1 &&
-            (!latest || header.generation > latest.generation)
-        ) {
-            latest = header;
-        }
-    }
-    return latest ? latest.sessionStartMs : null;
-}
-
 type JournalFile = { header: JournalHeader; lines: unknown[] };
 
 /** The newest session's journal files, oldest first, with their lines parsed. */
@@ -329,17 +312,6 @@ function toSessionTime(wallMs: number, readings: readonly JournalClock[]): numbe
         }
     }
     return wallMs - (readings.at(-1)?.clockOffsetMs ?? 0);
-}
-
-/**
- * A wall-clock time, such as a dump's modification time, on the session clock of the run that
- * wrote a journal directory, through the wall clock that run saw at that time. Never throws.
- */
-export async function readBreadcrumbSessionTime(
-    directory: string,
-    wallMs: number,
-): Promise<number> {
-    return toSessionTime(wallMs, clockReadings(await readJournal(directory).catch(() => [])));
 }
 
 /** Read a journal directory back into the file a report carries. Never throws; `[]` when empty. */

@@ -95,7 +95,7 @@ describe('init', () => {
         });
 
         it('names no run in the crash keys when Crashpad uploads', () => {
-            init({ database: 'fred', main: quiet, logger: null });
+            init({ database: 'fred', breadcrumbs: false, main: quiet, logger: null });
             expect(startOptions().globalExtra).not.toHaveProperty('bugsplat.run');
         });
 
