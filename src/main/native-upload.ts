@@ -280,8 +280,11 @@ export class NativeUploader {
             replayStart === startedAt ? this.deps.previousReplayDirectory : null;
         const breadcrumbsDirectory =
             breadcrumbsStart === startedAt ? this.deps.previousBreadcrumbsDirectory : null;
+        // Dumps past maxAgeMs are never sent, so their recordings aren't kept.
         const fromPreviousRun = (await this.earlierDumps()).filter(
-            (dump) => dump.mtimeMs >= startedAt,
+            (dump) =>
+                dump.mtimeMs >= startedAt &&
+                this.now() - dump.mtimeMs <= NATIVE_UPLOAD_LIMITS.maxAgeMs,
         );
         if (!fromPreviousRun.length) {
             return;
@@ -663,7 +666,8 @@ export class NativeUploader {
 
     /**
      * Take in what another instance sharing the state file recorded: per dump, the newer entry
-     * wins, so a dump it sent stays sent.
+     * wins, and on a tie a final one (sent or skipped) beats `trying`, so a dump it sent stays
+     * sent.
      */
     private async merge(): Promise<void> {
         const disk = await this.readState();
@@ -672,7 +676,11 @@ export class NativeUploader {
         }
         for (const [id, report] of Object.entries(disk.reports)) {
             const mine = this.state.reports[id];
-            if (!this.pruned.has(id) && (!mine || report.at > mine.at)) {
+            const newer =
+                !mine ||
+                report.at > mine.at ||
+                (report.at === mine.at && mine.status === 'trying' && report.status !== 'trying');
+            if (!this.pruned.has(id) && newer) {
                 this.state.reports[id] = report;
             }
         }

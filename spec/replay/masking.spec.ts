@@ -49,6 +49,7 @@ describe('replay masking with rrweb', () => {
         added.value = '';
         document.body.appendChild(added);
         await new Promise((resolve) => setTimeout(resolve, 50));
+        recorder.flush();
         recorder.stop();
         const recorded = lines.join('\n');
         expect(recorded).toContain('"type":2');
@@ -56,6 +57,17 @@ describe('replay masking with rrweb', () => {
         expect(recorded).not.toContain('textarea-secret');
         expect(recorded).not.toContain('added-secret');
         expect(recorded).toContain('*'.repeat('prefilled-secret'.length));
+    });
+
+    it('masks the prefilled value of an input with an empty or unknown type', () => {
+        document.body.innerHTML =
+            '<input type="" value="empty-type-secret"><input type="bogus" value="bogus-type-secret">';
+        document.querySelectorAll('input').forEach((input) => (input.value = ''));
+        const { lines, recorder } = recordPage(true);
+        recorder.stop();
+        const recorded = lines.join('\n');
+        expect(recorded).not.toContain('empty-type-secret');
+        expect(recorded).not.toContain('bogus-type-secret');
     });
 
     it('leaves values alone when inputs are not masked', () => {
