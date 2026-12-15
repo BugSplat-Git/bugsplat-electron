@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import type { Logger } from '../shared/logger';
 
 export const REPLAY_MANIFEST = 'bugsplat-replay.json';
+/** Written when a run starts recording, so a dump can be matched to the run that wrote it. */
+export const REPLAY_RUN_FILE = 'bugsplat-replay-run.json';
 export const SEGMENT_FILES = [
     'bugsplat-replay-0.rrweb.ndjson',
     'bugsplat-replay-1.rrweb.ndjson',
@@ -322,5 +324,17 @@ export async function readReplayDirectory(
         ];
     } catch {
         return [];
+    }
+}
+
+/** When the run that recorded `directory` started, or null if it is not known. */
+export async function readReplayRunStart(directory: string): Promise<number | null> {
+    try {
+        const parsed = JSON.parse(await fs.readFile(join(directory, REPLAY_RUN_FILE), 'utf8')) as {
+            startedAt?: unknown;
+        } | null;
+        return typeof parsed?.startedAt === 'number' ? parsed.startedAt : null;
+    } catch {
+        return null;
     }
 }

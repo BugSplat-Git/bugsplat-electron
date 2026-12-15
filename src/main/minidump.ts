@@ -69,7 +69,8 @@ export function readMinidumpUploadInfo(data: Uint8Array): MinidumpUploadInfo | n
             return null;
         }
 
-        const parameters: Record<string, string> = {};
+        // No prototype, so keys such as `constructor` are only present once inserted.
+        const parameters: Record<string, string> = Object.create(null) as Record<string, string>;
         const insert = (key: string, value: string): void => {
             if (!(key in parameters)) {
                 parameters[key] = value;

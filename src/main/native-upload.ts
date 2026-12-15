@@ -6,7 +6,7 @@ import { gzip } from 'node:zlib';
 import type { Logger } from '../shared/logger';
 import { readMinidumpUploadInfo } from './minidump';
 import type { FetchLike } from './options';
-import { readReplayDirectory } from './replay-segments';
+import { readReplayDirectory, readReplayRunStart } from './replay-segments';
 
 export const NATIVE_UPLOAD_LIMITS = {
     /** Dumps from earlier runs sent per launch, newest first; the rest wait for the next launch. */
@@ -17,8 +17,8 @@ export const NATIVE_UPLOAD_LIMITS = {
     retryDelaysMs: [2_000, 10_000],
     /** Runs that may try a dump before it is given up. */
     maxRuns: 5,
-    /** A recording belongs to a dump when it was last written this long before the dump, at most. */
-    pairWindowMs: 120_000,
+    /** One upload attempt is abandoned after this long, so a stalled request frees the queue. */
+    attemptTimeoutMs: 120_000,
     /** How long to look for the dump of a process that just went away. */
     processGoneWaitMs: 15_000,
     /** A dump written less than this long ago may still be in progress. */
@@ -133,6 +133,7 @@ export class NativeUploader {
     private readonly busy = new Set<string>();
     private readonly attempted = new Set<string>();
     private chain: Promise<unknown> = Promise.resolve();
+    private saving: Promise<void> = Promise.resolve();
     private readonly now: () => number;
     private readonly sleep: (ms: number) => Promise<void>;
 
@@ -150,6 +151,19 @@ export class NativeUploader {
         const candidates = (await listDumps(this.deps.databasePath)).filter(
             (dump) => dump.mtimeMs < this.launchedAt && this.isPending(dump.id),
         );
+        // The previous run's recording is replaced at the next launch, so it is kept with each
+        // dump that run wrote until that dump is sent, whichever launch sends it.
+        const previous = this.deps.previousReplayDirectory;
+        const startedAt = previous ? await readReplayRunStart(previous) : null;
+        const fromPreviousRun = candidates.filter(
+            (dump) => startedAt !== null && dump.mtimeMs >= startedAt,
+        );
+        if (previous && fromPreviousRun.length) {
+            const recording = await readReplayDirectory(previous);
+            for (const dump of fromPreviousRun) {
+                await this.keepReplay(dump.id, recording);
+            }
+        }
         let sent = 0;
         let tried = 0;
         for (const dump of candidates) {
@@ -161,15 +175,7 @@ export class NativeUploader {
                 break;
             }
             tried += 1;
-            const replay = this.deps.previousReplayDirectory
-                ? await readReplayDirectory(this.deps.previousReplayDirectory, {
-                      newestBetween: [
-                          dump.mtimeMs - NATIVE_UPLOAD_LIMITS.pairWindowMs,
-                          dump.mtimeMs + 5_000,
-                      ],
-                  })
-                : [];
-            if (await this.enqueue(dump, async () => replay)) {
+            if (await this.enqueue(dump)) {
                 sent += 1;
             }
         }
@@ -212,8 +218,9 @@ export class NativeUploader {
                 this.isPending(dump.id) &&
                 !this.busy.has(dump.id),
         );
+        await this.keepCurrentReplay(dumps);
         for (const dump of dumps) {
-            await this.enqueue(dump, this.deps.currentReplay);
+            await this.enqueue(dump);
         }
     }
 
@@ -231,8 +238,9 @@ export class NativeUploader {
             const ready = dumps.filter(
                 (dump) => this.now() - dump.mtimeMs >= NATIVE_UPLOAD_LIMITS.settleMs,
             );
+            await this.keepCurrentReplay(ready);
             for (const dump of ready) {
-                if (await this.enqueue(dump, this.deps.currentReplay)) {
+                if (await this.enqueue(dump)) {
                     sent += 1;
                 }
             }
@@ -257,20 +265,93 @@ export class NativeUploader {
         return !this.attempted.has(id) && (!report || report.status === 'trying');
     }
 
-    private enqueue(dump: Dump, replay: () => Promise<BugSplatAttachment[]>): Promise<boolean> {
+    /**
+     * Save the recording as it is now for each dump in the batch, before any of them waits
+     * behind an upload while later activity replaces it.
+     */
+    private async keepCurrentReplay(dumps: readonly Dump[]): Promise<void> {
+        const fresh: Dump[] = [];
+        for (const dump of dumps) {
+            if (!(await this.keptReplay(dump.id))) {
+                fresh.push(dump);
+            }
+        }
+        if (!fresh.length) {
+            return;
+        }
+        const recording = await this.deps.currentReplay().catch(() => [] as BugSplatAttachment[]);
+        for (const dump of fresh) {
+            await this.keepReplay(dump.id, recording);
+        }
+    }
+
+    private get replayRoot(): string {
+        return join(dirname(this.deps.statePath), 'native-upload-replays');
+    }
+
+    private replayDirectory(id: string): string {
+        return join(this.replayRoot, id);
+    }
+
+    /** Store a dump's recording once; later calls keep the first one. */
+    private async keepReplay(id: string, recording: readonly BugSplatAttachment[]): Promise<void> {
+        if (await this.keptReplay(id)) {
+            return;
+        }
+        const directory = this.replayDirectory(id);
+        try {
+            await fs.mkdir(directory, { recursive: true });
+            for (const [index, attachment] of recording.entries()) {
+                await fs.writeFile(join(directory, String(index)), attachment.data as Uint8Array);
+            }
+            // Written last: a directory without it is incomplete and is ignored.
+            await fs.writeFile(
+                join(directory, 'files.json'),
+                JSON.stringify(recording.map((attachment) => attachment.filename)),
+            );
+        } catch (error) {
+            this.deps.logger.warn(`cannot keep the recording for crash dump ${id}`, error);
+        }
+    }
+
+    /** The recording kept for a dump, or null if none was kept. */
+    private async keptReplay(id: string): Promise<BugSplatAttachment[] | null> {
+        const directory = this.replayDirectory(id);
+        try {
+            const names = JSON.parse(
+                await fs.readFile(join(directory, 'files.json'), 'utf8'),
+            ) as unknown;
+            if (!Array.isArray(names)) {
+                return null;
+            }
+            const recording: BugSplatAttachment[] = [];
+            for (const [index, filename] of names.entries()) {
+                const data = await fs.readFile(join(directory, String(index)));
+                recording.push({ filename: String(filename), data: new Uint8Array(data) });
+            }
+            return recording;
+        } catch {
+            return null;
+        }
+    }
+
+    private async dropReplay(id: string): Promise<void> {
+        await fs
+            .rm(this.replayDirectory(id), { recursive: true, force: true })
+            .catch(() => undefined);
+    }
+
+    private enqueue(dump: Dump): Promise<boolean> {
         if (this.busy.has(dump.id)) {
             return Promise.resolve(false);
         }
         this.busy.add(dump.id);
-        const run = this.chain.then(() => this.upload(dump, replay));
+        const run = this.chain.then(() => this.upload(dump));
         this.chain = run.catch(() => undefined);
         return run.finally(() => this.busy.delete(dump.id));
     }
 
-    private async upload(
-        dump: Dump,
-        replay: () => Promise<BugSplatAttachment[]>,
-    ): Promise<boolean> {
+    private async upload(dump: Dump): Promise<boolean> {
         if (!this.isPending(dump.id)) {
             return false;
         }
@@ -291,7 +372,7 @@ export class NativeUploader {
         }
         this.attempted.add(dump.id);
         await this.mark(dump.id, 'trying', runs);
-        const attachments = await replay().catch(() => [] as BugSplatAttachment[]);
+        const attachments = (await this.keptReplay(dump.id)) ?? [];
         const form = buildUploadForm(
             info.parameters,
             { id: dump.id, data: new Uint8Array(data) },
@@ -312,7 +393,7 @@ export class NativeUploader {
                 await this.sleep(delay);
             }
             try {
-                const response = await this.deps.fetch(url, { method: 'POST', headers, body });
+                const response = await this.post(url, { method: 'POST', headers, body });
                 if (response.ok) {
                     await this.mark(dump.id, 'sent', runs);
                     return true;
@@ -334,6 +415,26 @@ export class NativeUploader {
         return false;
     }
 
+    /** One attempt, abandoned after attemptTimeoutMs even if the transport ignores the signal. */
+    private async post(url: string, init: RequestInit): Promise<Response> {
+        const controller = new AbortController();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => {
+                controller.abort();
+                reject(new Error(`no response within ${NATIVE_UPLOAD_LIMITS.attemptTimeoutMs} ms`));
+            }, NATIVE_UPLOAD_LIMITS.attemptTimeoutMs);
+        });
+        try {
+            return await Promise.race([
+                this.deps.fetch(url, { ...init, signal: controller.signal }),
+                timeout,
+            ]);
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
     private async load(): Promise<void> {
         try {
             const parsed = JSON.parse(
@@ -350,6 +451,9 @@ export class NativeUploader {
     private async mark(id: string, status: ReportState['status'], runs = 0): Promise<void> {
         this.state.reports[id] = { status, runs, at: this.now() };
         await this.save();
+        if (status !== 'trying') {
+            await this.dropReplay(id);
+        }
     }
 
     private async prune(): Promise<void> {
@@ -364,9 +468,23 @@ export class NativeUploader {
         if (changed) {
             await this.save();
         }
+        const kept = await fs.readdir(this.replayRoot).catch(() => [] as string[]);
+        for (const id of kept) {
+            const report = this.state.reports[id];
+            if (!present.has(id) || (report && report.status !== 'trying')) {
+                await this.dropReplay(id);
+            }
+        }
     }
 
-    private async save(): Promise<void> {
+    /** Saves run one at a time, so two never write the same temporary file. */
+    private save(): Promise<void> {
+        const run = this.saving.then(() => this.write());
+        this.saving = run;
+        return run;
+    }
+
+    private async write(): Promise<void> {
         const temporary = `${this.deps.statePath}.${process.pid}.tmp`;
         try {
             await fs.mkdir(dirname(this.deps.statePath), { recursive: true });

@@ -7,7 +7,7 @@ import {
     type IpcMainInvokeEvent,
     type WebContents,
 } from 'electron';
-import { mkdirSync, renameSync, rmSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Logger } from '../shared/logger';
 import {
@@ -17,7 +17,7 @@ import {
     type ReplayRecordConfig,
 } from '../shared/protocol';
 import type { ResolvedReplayOptions } from './options';
-import { SegmentWriter } from './replay-segments';
+import { REPLAY_RUN_FILE, SegmentWriter } from './replay-segments';
 
 export const RRWEB_VERSION: string = __RRWEB_VERSION__;
 
@@ -108,6 +108,10 @@ export class ReplayController {
                 rmSync(directory, { recursive: true, force: true });
             }
             mkdirSync(directory, { recursive: true });
+            writeFileSync(
+                join(directory, REPLAY_RUN_FILE),
+                JSON.stringify({ startedAt: Date.now() }),
+            );
         } catch (error) {
             logger.warn(`replay: cannot prepare ${directory}`, error);
         }
