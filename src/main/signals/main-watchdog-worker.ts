@@ -134,7 +134,9 @@ async function postFromWorker(report: MainHangReport): Promise<void> {
             ...mainHangAttributes(report, 'watchdog'),
         },
         undefined,
-        config.replayDirectory ? await readReplayDirectory(config.replayDirectory) : [],
+        config.replayDirectory
+            ? await readReplayDirectory(config.replayDirectory, { runId: config.replayRunId })
+            : [],
     );
     const result = await client.post(toMainHangError(report), options);
     if (result.error) {

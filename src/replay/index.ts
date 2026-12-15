@@ -42,6 +42,8 @@ const MASK_ALL_INPUTS = {
     select: true,
     password: true,
     hidden: true,
+    // and file inputs, whose value carries the chosen file's name.
+    file: true,
 };
 
 // rrweb records radio and checkbox values unmasked whatever maskInputOptions says, so with
