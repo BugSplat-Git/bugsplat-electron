@@ -169,6 +169,20 @@ describe('replay files on disk', () => {
         ]);
     });
 
+    it('attaches only complete lines, and only segments that start with a full snapshot', async () => {
+        const { segments, directory } = writer();
+        segments.append([meta(1280, 720, 15000), full(), incremental(1)]);
+        segments.append([meta(800, 600, 30000), full()]);
+        await segments.flush();
+        writeFileSync(join(directory, SEG0), `${meta(1280, 720, 15000)}\n${full()}\n{"type":3,`);
+        writeFileSync(join(directory, SEG1), `${meta(800, 600, 30000)}\n{"type":2,"data":{`);
+        const attached = await readReplayDirectory(directory);
+        expect(attached.map((a) => a.filename)).toEqual([REPLAY_MANIFEST, SEG0]);
+        expect(new TextDecoder().decode(attached[1].data as Uint8Array)).toBe(
+            `${meta(1280, 720, 15000)}\n${full()}\n`,
+        );
+    });
+
     it('reads a directory only when its newest segment was written within the window', async () => {
         const { segments, directory } = writer();
         segments.append([meta(), full()]);
