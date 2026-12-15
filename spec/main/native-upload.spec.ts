@@ -519,6 +519,15 @@ describe('NativeUploader', () => {
         expect(await test.uploader().uploadEarlierDumps()).toBe(1);
     });
 
+    it('with rateLimit, makes one attempt, without retries, and leaves the dump for later', async () => {
+        const test = setup({ rateLimit: true });
+        test.addDump(1, 60_000);
+        test.responses.push(503, 200);
+        expect(await test.uploader().uploadEarlierDumps()).toBe(0);
+        expect(test.fetch).toHaveBeenCalledTimes(1);
+        expect(test.state().reports[uuid(1)].status).toBe('trying');
+    });
+
     it('stops looking for a dump that never appears', async () => {
         const test = setup();
         expect(await test.uploader().onProcessGone()).toBe(0);
