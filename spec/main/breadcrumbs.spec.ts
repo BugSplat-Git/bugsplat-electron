@@ -136,6 +136,15 @@ describe('BreadcrumbRecorder', () => {
         ]);
     });
 
+    it('marks a folded repeat truncated when a later occurrence lost content', () => {
+        const { crumbs, configure } = recorder();
+        configure();
+        crumbs.add('breadcrumb', 'same');
+        crumbs.add('breadcrumb', 'same', { data: { big: 'y'.repeat(10_000) } });
+        const [entry] = read(crumbs.attachments()).entries;
+        expect(entry).toEqual(expect.objectContaining({ repeat: 2, truncated: true }));
+    });
+
     it('keeps the changes beforeAdd makes in place when it returns nothing', () => {
         const { crumbs, configure } = recorder({
             beforeAdd: (b) => {

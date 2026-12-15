@@ -94,6 +94,18 @@ describe('wrapNet', () => {
         ]);
     });
 
+    it("skips the SDK's own requests made after an await, as a custom transport may", async () => {
+        const { net } = fakeNet();
+        const record = vi.fn();
+        wrapNet(net, record);
+        await sdkRequest(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            return net.fetch('https://api.test/broken');
+        });
+        await net.fetch('https://api.test/broken');
+        expect(record).toHaveBeenCalledTimes(1);
+    });
+
     it("skips the SDK's own requests and aborted ones, and restores the originals", async () => {
         const { net } = fakeNet();
         const { fetch, request } = net;

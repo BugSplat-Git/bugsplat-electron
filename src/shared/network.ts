@@ -67,6 +67,28 @@ export function fetchAborted(input: unknown, init: unknown): () => boolean {
     };
 }
 
+/**
+ * `fetch()` arguments with a URL-like first argument (a `URL` or any other object that is not a
+ * `Request`) turned into its string once, so the request and its breadcrumb use the same
+ * conversion. Anything else, or a conversion that throws, is left for `fetch()` itself.
+ */
+export function fetchArguments(args: unknown[]): unknown[] {
+    const [input] = args;
+    if (
+        args.length === 0 ||
+        input === null ||
+        (typeof input !== 'object' && typeof input !== 'function') ||
+        typeof (input as { url?: unknown }).url === 'string'
+    ) {
+        return args;
+    }
+    try {
+        return [String(input), ...args.slice(1)];
+    } catch {
+        return args;
+    }
+}
+
 /** The error name or message of a failed request, as recorded. Never throws. */
 export function requestError(error: unknown): string {
     try {

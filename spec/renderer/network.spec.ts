@@ -165,6 +165,32 @@ describe('installNetworkBreadcrumbs', () => {
         },
     );
 
+    it('converts a URL argument once, so the request and its breadcrumb agree', async () => {
+        const scope = fakeScope();
+        const { open } = scope.XMLHttpRequest.prototype;
+        const opened = vi.fn();
+        scope.XMLHttpRequest.prototype.open = function (method: string, url: string) {
+            opened(method, url);
+            open.call(this, method, url);
+        };
+        const record = vi.fn();
+        installNetworkBreadcrumbs(scope as never, record);
+        const fickle = () => {
+            const urls = ['https://api.test/missing', 'https://api.test/other'];
+            return { toString: () => urls.shift() };
+        };
+        const xhr = new scope.XMLHttpRequest();
+        xhr.open('GET', fickle() as never);
+        xhr.send();
+        xhr.finish(404);
+        await scope.fetch(fickle());
+        expect(opened).toHaveBeenCalledWith('GET', 'https://api.test/missing');
+        expect(record.mock.calls.map(([crumb]) => crumb.message)).toEqual([
+            'Request failed: GET https://api.test/missing',
+            'Request failed: GET https://api.test/missing',
+        ]);
+    });
+
     it('records a fetch whose init drops an aborted Request signal', async () => {
         const scope = fakeScope();
         const record = vi.fn();

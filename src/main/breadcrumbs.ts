@@ -196,6 +196,10 @@ export class BreadcrumbRecorder {
         if (latest && sameContent(latest, fitted)) {
             latest.repeat += 1;
             latest.lastTimeMs = Math.max(latest.lastTimeMs, timeMs);
+            // An occurrence that lost content leaves the folded entry marked.
+            if (fitted.truncated) {
+                latest.truncated = true;
+            }
             this.journal?.write(latest);
             return;
         }

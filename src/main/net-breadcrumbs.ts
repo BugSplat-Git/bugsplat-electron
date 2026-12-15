@@ -1,5 +1,7 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
     fetchAborted,
+    fetchArguments,
     requestBreadcrumb,
     requestError,
     type RequestBreadcrumb,
@@ -13,18 +15,16 @@ interface NetLike {
     request?: unknown;
 }
 
-let sdkDepth = 0;
+// The SDK's own uploads, followed through awaits, so a custom transport that calls net.fetch()
+// after an await is still recognised.
+const sdkContext = new AsyncLocalStorage<true>();
+const inSdkRequest = (): boolean => sdkContext.getStore() === true;
 // Electron's net.fetch() builds on net.request(): record such a request once, as the fetch.
 let fetchDepth = 0;
 
 /** Run `send` without recording it: the SDK's own report uploads. */
 export function sdkRequest<T>(send: () => T): T {
-    sdkDepth++;
-    try {
-        return send();
-    } finally {
-        sdkDepth--;
-    }
+    return sdkContext.run(true, send);
 }
 
 function fetchTarget(input: unknown, init: unknown): { method?: string; url: string } {
@@ -103,7 +103,8 @@ export function wrapNet(net: NetLike, record: (crumb: RequestBreadcrumb) => void
     replace(
         'fetch',
         (original) =>
-            function (this: unknown, ...args: unknown[]): unknown {
+            function (this: unknown, ...given: unknown[]): unknown {
+                const args = fetchArguments(given);
                 fetchDepth++;
                 let result: unknown;
                 try {
@@ -111,7 +112,7 @@ export function wrapNet(net: NetLike, record: (crumb: RequestBreadcrumb) => void
                 } finally {
                     fetchDepth--;
                 }
-                if (sdkDepth > 0 || !(result instanceof Promise)) {
+                if (inSdkRequest() || !(result instanceof Promise)) {
                     return result;
                 }
                 const aborted = fetchAborted(args[0], args[1]);
@@ -145,7 +146,7 @@ export function wrapNet(net: NetLike, record: (crumb: RequestBreadcrumb) => void
             function (this: unknown, ...args: unknown[]): unknown {
                 const request = original.apply(this, args) as { emit?: unknown } | null;
                 if (
-                    sdkDepth > 0 ||
+                    inSdkRequest() ||
                     fetchDepth > 0 ||
                     !request ||
                     typeof request.emit !== 'function'

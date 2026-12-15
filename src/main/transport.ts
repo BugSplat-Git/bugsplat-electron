@@ -19,7 +19,8 @@ export const NET_TRANSPORT_PARTITION = 'bugsplat-transport';
 /** Resolve the `transport` option to a fetch implementation. */
 export function createFetch(transport: TransportOption): FetchLike {
     if (typeof transport === 'function') {
-        return transport;
+        // Its requests are the SDK's own too, however it sends them.
+        return (input, init) => sdkRequest(() => transport(input, init));
     }
     const nodeFetch: FetchLike = (input, init) => globalThis.fetch(input, init);
     if (transport === 'node') {
