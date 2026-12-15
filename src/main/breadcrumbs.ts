@@ -170,7 +170,7 @@ export class BreadcrumbRecorder {
             return null;
         }
         if (!result || typeof result !== 'object') {
-            return entry;
+            return fitBreadcrumb(candidate.message, candidate);
         }
         return fitBreadcrumb(result.message, result);
     }

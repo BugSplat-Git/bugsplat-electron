@@ -50,8 +50,14 @@ export function requestError(error: unknown): string {
             return 'AbortError';
         }
         if (typeof message === 'string' && message) {
-            return message.split('\n')[0].replace(/(\w+:\/\/[^\s?#]*)[?#]\S*/g, '$1');
+            return withoutUrlSecrets(message.split('\n')[0]);
         }
     }
-    return String(error);
+    return withoutUrlSecrets(String(error).split('\n')[0]);
+}
+
+function withoutUrlSecrets(text: string): string {
+    return text.replace(/\w+:\/\/[^\s'"<>]+/g, (url) =>
+        urlWithoutQuery(url).replace(/^(\w+:\/\/)[^/@]*@/, '$1'),
+    );
 }

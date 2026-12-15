@@ -146,6 +146,7 @@ export function defaultSteps(): InitStep[] {
                     previousBreadcrumbsDirectory: breadcrumbs?.previousDirectory ?? null,
                 });
                 client.nativeUploader = uploader;
+                client.dumpsCarryReplay = !!replay;
                 client.dumpsCarryBreadcrumbs = !!breadcrumbs;
                 void app
                     .whenReady()

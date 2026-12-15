@@ -145,6 +145,7 @@ describe('installProcessGone', () => {
             const test = setup(processGone);
             const onProcessGone = vi.fn(async () => 1);
             test.client.nativeUploader = { onProcessGone } as never;
+            test.client.dumpsCarryReplay = true;
             return { ...test, onProcessGone };
         };
 
@@ -163,6 +164,13 @@ describe('installProcessGone', () => {
             expect(report.mock.calls[0][0].replay).toEqual([]);
             expect(report.mock.calls[1][0].replay).toBeUndefined();
             expect(report.mock.calls[0][0].breadcrumbs).toBeUndefined();
+        });
+
+        it('keeps the recording on those reports when the dumps do not carry it', () => {
+            const { app, report, client } = withUploader({ renderer: ['crashed'] });
+            client.dumpsCarryReplay = false;
+            app.emit('render-process-gone', {}, wc(), { reason: 'crashed', exitCode: 11 });
+            expect(report.mock.calls[0][0].replay).toBeUndefined();
         });
 
         it('leaves the breadcrumbs off those reports only when the dumps carry them', () => {

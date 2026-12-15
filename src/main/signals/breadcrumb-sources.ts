@@ -1,5 +1,5 @@
 import { app, autoUpdater, BrowserWindow, net, powerMonitor, type WebContents } from 'electron';
-import type { EventEmitter } from 'node:events';
+import { errorMonitor, type EventEmitter } from 'node:events';
 import { format } from 'node:util';
 import {
     levelRank,
@@ -101,7 +101,7 @@ export function installBreadcrumbSources(
     };
     const listen = (
         target: Emitter,
-        event: string,
+        event: string | symbol,
         listener: Parameters<Emitter['on']>[1],
         prepend = false,
     ): void => {
@@ -238,12 +238,10 @@ export function installBreadcrumbSources(
                 add('Update failed', 'update', 'error', {
                     error: error instanceof Error ? error.message : String(error),
                 });
-                // Without this listener the emitter would have thrown; keep it that way.
-                if (updater.listenerCount('error') === 1) {
-                    throw error;
-                }
             };
-            safe(() => listen(updater, 'error', onError as never));
+            // errorMonitor sees the error without counting as a handler, so an update error
+            // nobody handles still throws.
+            safe(() => listen(updater, errorMonitor, onError as never));
         }
     }
 

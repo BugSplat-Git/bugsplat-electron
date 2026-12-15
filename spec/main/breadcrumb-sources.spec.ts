@@ -159,11 +159,17 @@ describe('automatic breadcrumbs', () => {
         autoUpdater.on('error', handled);
         expect(() => autoUpdater.emit('error', new Error('again'))).not.toThrow();
         expect(handled).toHaveBeenCalled();
+        autoUpdater.removeListener('error', handled);
+        const once = vi.fn();
+        autoUpdater.once('error', once);
+        expect(() => autoUpdater.emit('error', new Error('once'))).not.toThrow();
+        expect(once).toHaveBeenCalled();
         expect(entries().map((e) => [e.message, e.data])).toEqual([
             ['Checking for an update', undefined],
             ['Update downloaded', { release: '2.0.0' }],
             ['Update failed', { error: 'no network' }],
             ['Update failed', { error: 'again' }],
+            ['Update failed', { error: 'once' }],
         ]);
     });
 

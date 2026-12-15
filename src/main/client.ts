@@ -77,6 +77,8 @@ export class BugSplatElectron extends BugSplat {
     breadcrumbs: BreadcrumbRecorder | null = null;
     /** @internal Set by `init()` when the SDK uploads native crash dumps itself. */
     nativeUploader: NativeUploader | null = null;
+    /** @internal Whether the dumps the SDK uploads carry the replay recording. */
+    dumpsCarryReplay = false;
     /** @internal Whether the dumps the SDK uploads carry the breadcrumbs. */
     dumpsCarryBreadcrumbs = false;
     /** @internal Set by `init()` to leave a breadcrumb for every error report sent. */

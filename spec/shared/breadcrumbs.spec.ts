@@ -5,6 +5,7 @@ import {
     fitBreadcrumb,
     urlWithoutQuery,
 } from '../../src/shared/breadcrumbs';
+import { requestError } from '../../src/shared/network';
 
 describe('fitBreadcrumb', () => {
     it('defaults the category and level and keeps scalar data only', () => {
@@ -59,5 +60,18 @@ describe('continueClock', () => {
         expect(clock()).toBe(1_796_650_000_000);
         monotonic = 1250.4;
         expect(clock()).toBe(1_796_650_000_250);
+    });
+});
+
+describe('requestError', () => {
+    it('removes credentials, query and fragment from URLs in the error', () => {
+        expect(
+            requestError(
+                new Error('fetch https://alice:secret@example.com/api?token=x failed\nmore'),
+            ),
+        ).toBe('fetch https://example.com/api failed');
+        expect(requestError('GET https://bob:pw@example.com/x#frag')).toBe(
+            'GET https://example.com/x',
+        );
     });
 });

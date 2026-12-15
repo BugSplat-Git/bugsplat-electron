@@ -109,6 +109,7 @@ describe('init', () => {
             expect(startOptions().uploadToServer).toBe(false);
             expect(client.nativeUploader).not.toBeNull();
             expect(client.dumpsCarryBreadcrumbs).toBe(true);
+            expect(client.dumpsCarryReplay).toBe(false);
         });
     });
 

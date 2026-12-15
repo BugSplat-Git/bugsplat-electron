@@ -116,6 +116,22 @@ describe('BreadcrumbRecorder', () => {
         );
     });
 
+    it('keeps the changes beforeAdd makes in place when it returns nothing', () => {
+        const { crumbs, configure } = recorder({
+            beforeAdd: (b) => {
+                b.message = 'redacted';
+                delete b.data?.email;
+            },
+        });
+        configure();
+        crumbs.add('breadcrumb', 'signed in as fred@example.com', {
+            data: { email: 'fred@example.com', plan: 'pro' },
+        });
+        const [entry] = read(crumbs.attachments()).entries;
+        expect(entry.message).toBe('redacted');
+        expect(entry.data).toEqual({ plan: 'pro' });
+    });
+
     it('does not recurse when beforeAdd adds or logs, and drops what a throwing filter saw', () => {
         const { crumbs, configure } = recorder({
             beforeAdd: (b) => {
