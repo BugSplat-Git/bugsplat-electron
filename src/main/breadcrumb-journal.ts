@@ -268,12 +268,11 @@ export async function readBreadcrumbRunStart(directory: string): Promise<number 
     return latest ? latest.sessionStartMs : null;
 }
 
-/** Read a journal directory back into the file a report carries. Never throws; `[]` when empty. */
-export async function readBreadcrumbDirectory(
-    directory: string,
-    options: ReadBreadcrumbsOptions = {},
-): Promise<BugSplatAttachment[]> {
-    const files: Array<{ header: JournalHeader; lines: unknown[] }> = [];
+type JournalFile = { header: JournalHeader; lines: unknown[] };
+
+/** The newest session's journal files, oldest first, with their lines parsed. */
+async function readJournal(directory: string): Promise<JournalFile[]> {
+    const files: JournalFile[] = [];
     for (const name of JOURNAL_FILES) {
         const text = await fs.readFile(join(directory, name), 'utf8').catch(() => '');
         const lines = text.split('\n');
@@ -282,15 +281,16 @@ export async function readBreadcrumbDirectory(
             files.push({ header, lines: lines.slice(1).map(parseLine) });
         }
     }
-    if (!files.length) {
-        return [];
-    }
     files.sort((a, b) => a.header.generation - b.header.generation);
-    const session = files[files.length - 1].header;
-    if (files.some((file) => file.header.sessionStartMs !== session.sessionStartMs)) {
+    const session = files.at(-1)?.header;
+    if (session && files.some((file) => file.header.sessionStartMs !== session.sessionStartMs)) {
         files.splice(0, files.length - 1);
     }
-    // The cutoff in session-clock terms, through the offset the session wrote last.
+    return files;
+}
+
+/** The wall clock minus the session clock when the session last wrote; 0 if never noted. */
+function latestClockOffset(files: readonly JournalFile[]): number {
     let offset = 0;
     for (const file of files) {
         for (const line of [file.header, ...file.lines]) {
@@ -300,6 +300,30 @@ export async function readBreadcrumbDirectory(
             }
         }
     }
+    return offset;
+}
+
+/**
+ * The wall clock minus the session clock when the run that wrote a journal directory last
+ * wrote to it, to compare its session times with wall-clock times such as a dump's
+ * modification time. 0 when there is none. Never throws.
+ */
+export async function readBreadcrumbClockOffset(directory: string): Promise<number> {
+    return latestClockOffset(await readJournal(directory).catch(() => []));
+}
+
+/** Read a journal directory back into the file a report carries. Never throws; `[]` when empty. */
+export async function readBreadcrumbDirectory(
+    directory: string,
+    options: ReadBreadcrumbsOptions = {},
+): Promise<BugSplatAttachment[]> {
+    const files = await readJournal(directory);
+    if (!files.length) {
+        return [];
+    }
+    const session = files[files.length - 1].header;
+    // The cutoff in session-clock terms, through the offset the session wrote last.
+    const offset = latestClockOffset(files);
     const until = options.until === undefined ? undefined : options.until - offset;
     if (until !== undefined && session.sessionStartMs > until) {
         return [];

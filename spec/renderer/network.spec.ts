@@ -127,6 +127,56 @@ describe('installNetworkBreadcrumbs', () => {
         ]);
     });
 
+    it.each(['readystatechange', 'error', 'timeout'])(
+        'records an XMLHttpRequest the page retries from its %s handler',
+        (event) => {
+            const scope = fakeScope();
+            const record = vi.fn();
+            installNetworkBreadcrumbs(scope as never, record);
+            const xhr = new scope.XMLHttpRequest();
+            let retried = false;
+            const retry = () => {
+                if (!retried && xhr.readyState === 4) {
+                    retried = true;
+                    xhr.open('GET', 'https://api.test/retry');
+                    xhr.send();
+                }
+            };
+            // Registered before send(), as page handlers usually are.
+            xhr.addEventListener(event, retry);
+            xhr.open('GET', 'https://api.test/first');
+            xhr.send();
+            if (event === 'readystatechange') {
+                xhr.finish(503);
+            } else {
+                xhr.finish(0, event);
+            }
+            xhr.finish(404);
+            const error = event === 'timeout' ? 'Timeout' : 'Network error';
+            expect(record.mock.calls.map(([crumb]) => [crumb.message, crumb.data])).toEqual([
+                [
+                    'Request failed: GET https://api.test/first',
+                    event === 'readystatechange'
+                        ? { status: 503, api: 'xhr' }
+                        : { error, api: 'xhr' },
+                ],
+                ['Request failed: GET https://api.test/retry', { status: 404, api: 'xhr' }],
+            ]);
+        },
+    );
+
+    it('records a fetch whose init drops an aborted Request signal', async () => {
+        const scope = fakeScope();
+        const record = vi.fn();
+        installNetworkBreadcrumbs(scope as never, record);
+        const controller = new AbortController();
+        controller.abort();
+        const url = 'https://api.test/offline';
+        const request = { url, signal: controller.signal, toString: () => url };
+        await expect(scope.fetch(request, { signal: null })).rejects.toThrow('Failed to fetch');
+        expect(record).toHaveBeenCalledTimes(1);
+    });
+
     it('does not record a fetch canceled with a reason of its own', async () => {
         const scope = fakeScope();
         scope.fetch.mockImplementationOnce(async (_input, init) => {

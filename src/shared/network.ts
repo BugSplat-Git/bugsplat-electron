@@ -50,8 +50,11 @@ export function requestBreadcrumb(
 export function fetchAborted(input: unknown, init: unknown): () => boolean {
     let signal: { aborted?: unknown } | undefined;
     try {
-        signal = ((init as { signal?: unknown } | null | undefined)?.signal ??
-            (input as { signal?: unknown } | null | undefined)?.signal) as typeof signal;
+        // `init.signal: null` drops the Request's signal; only `undefined` inherits it.
+        const own = (init as { signal?: unknown } | null | undefined)?.signal;
+        signal = (
+            own === undefined ? (input as { signal?: unknown } | null | undefined)?.signal : own
+        ) as typeof signal;
     } catch {
         signal = undefined;
     }

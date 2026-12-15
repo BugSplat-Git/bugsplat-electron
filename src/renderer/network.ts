@@ -16,6 +16,7 @@ interface NetworkScope {
 }
 
 const INSTALLED_KEY = '__bugsplatNetworkBreadcrumbs';
+const CAPTURE = { capture: true };
 
 /**
  * Leave a breadcrumb for each failed `fetch()` and `XMLHttpRequest` the page makes. Nothing
@@ -107,8 +108,9 @@ export function installNetworkBreadcrumbs(
     const prototype = scope.XMLHttpRequest?.prototype;
     if (prototype && typeof prototype.open === 'function' && typeof prototype.send === 'function') {
         const targets = new WeakMap<XMLHttpRequest, Target>();
-        // The request each send() started. Its outcome is noted as soon as it is known, before
-        // load and loadend handlers can open() the same object for the next request.
+        // The request each send() started. Its outcome is noted as soon as it is known, by
+        // capturing listeners, which run before the page's own handlers on the request, so a
+        // handler that open()s the same object for the next request can't change it first.
         const sends = new WeakMap<XMLHttpRequest, { target?: Target; noted: boolean }>();
         const watch = (xhr: XMLHttpRequest): void => {
             const settle = (outcome: () => RequestOutcome | null) => () => {
@@ -131,18 +133,22 @@ export function installNetworkBreadcrumbs(
                 settle(() =>
                     xhr.readyState === 4 && xhr.status > 0 ? { status: xhr.status } : null,
                 ),
+                CAPTURE,
             );
             xhr.addEventListener(
                 'error',
                 settle(() => ({ error: 'Network error' })),
+                CAPTURE,
             );
             xhr.addEventListener(
                 'timeout',
                 settle(() => ({ error: 'Timeout' })),
+                CAPTURE,
             );
             xhr.addEventListener(
                 'abort',
                 settle(() => ({ error: 'AbortError' })),
+                CAPTURE,
             );
         };
         const open = prototype.open;

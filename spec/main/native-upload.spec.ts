@@ -60,7 +60,7 @@ const parameters = {
     plan: 'pro',
 };
 
-function writeJournal(directory: string, sessionStartMs: number) {
+function writeJournal(directory: string, sessionStartMs: number, clockOffsetMs?: number) {
     mkdirSync(directory, { recursive: true });
     const entry = (seq: number, timeMs: number) =>
         JSON.stringify({
@@ -72,6 +72,7 @@ function writeJournal(directory: string, sessionStartMs: number) {
             level: 'info',
             category: 'ui',
             message: `step ${seq}`,
+            clockOffsetMs,
         });
     writeFileSync(
         join(directory, 'breadcrumbs-0.ndjson'),
@@ -83,6 +84,7 @@ function writeJournal(directory: string, sessionStartMs: number) {
                 generation: 0,
                 sdkVersion: '1.2.3',
                 sessionStartMs,
+                clockOffsetMs,
             }),
             entry(1, NOW - 600_000),
             entry(2, NOW - 30_000),
@@ -322,6 +324,17 @@ describe('NativeUploader', () => {
         writeJournal(later.breadcrumbsPrevious, NOW - 50_000);
         await later.uploader().uploadEarlierDumps();
         expect(Object.keys(later.posted[0].files)).toEqual(['upload_file_minidump']);
+    });
+
+    it("sends a dump with its run's breadcrumbs after that run set the clock back", async () => {
+        const test = setup({ replay: false });
+        const rollback = -3_600_000;
+        // Written a minute before now on the session clock, an hour earlier on the wall clock.
+        test.addDump(1, 60_000 - rollback);
+        writeJournal(test.breadcrumbsPrevious, NOW - 900_000, rollback);
+        await test.uploader().uploadEarlierDumps();
+        const lines = test.posted[0].files[BREADCRUMBS_FILE].trim().split('\n');
+        expect(lines.map((line) => JSON.parse(line).message)).toEqual([undefined, 'step 1']);
     });
 
     it('never combines a recording and breadcrumbs left by different runs', async () => {
