@@ -44,6 +44,16 @@ const MASK_ALL_INPUTS = {
     hidden: true,
 };
 
+// rrweb records radio and checkbox values unmasked whatever maskInputOptions says, so with
+// maskAllInputs they are blocked (recorded as empty boxes) instead.
+const UNMASKABLE_INPUTS = 'input[type="radio" i], input[type="checkbox" i]';
+
+/** @internal Exposed for tests. */
+export function blockSelector(config: ReplayRecordConfig): string | undefined {
+    const selectors = [config.blockSelector, config.maskAllInputs ? UNMASKABLE_INPUTS : undefined];
+    return selectors.filter(Boolean).join(', ') || undefined;
+}
+
 type RecordedEvent = { type: number; data?: unknown };
 
 // Clicks and typing go out at once: they are often the last thing before a crash.
@@ -116,7 +126,7 @@ export function createRecorder(config: ReplayRecordConfig, deps: ReplayRecorderD
                 maskInputOptions: config.maskAllInputs ? MASK_ALL_INPUTS : { password: true },
                 maskTextSelector: config.maskTextSelector,
                 maskTextClass: config.maskTextClass,
-                blockSelector: config.blockSelector,
+                blockSelector: blockSelector(config),
                 blockClass: config.blockClass,
                 recordCanvas: config.recordCanvas,
                 inlineStylesheet: true,

@@ -242,7 +242,7 @@ init({
 | ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
 | `checkoutEveryMs`                   | `15000` | How often a new segment starts with a full snapshot. Two segments are kept.                       |
 | `maxSegmentBytes`                   | 5 MB    | Size cap per segment. Past it, events are dropped until the next segment and a warning is logged. |
-| `maskAllInputs`                     | `true`  | Replace the value of every input with `*`.                                                        |
+| `maskAllInputs`                     | `true`  | Replace the value of every input with `*`; radio buttons and checkboxes are blocked.              |
 | `maskTextSelector`, `maskTextClass` |         | Replace the text inside matching elements with `*`.                                               |
 | `blockSelector`, `blockClass`       |         | Record matching elements as empty boxes of the same size.                                         |
 | `recordCanvas`                      | `false` | Record `<canvas>` content as images sampled twice a second. Otherwise canvases replay blank.      |
