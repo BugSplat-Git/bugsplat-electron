@@ -253,13 +253,28 @@ export async function readBreadcrumbDirectory(
     if (options.until !== undefined && session.sessionStartMs > options.until) {
         return [];
     }
+    const { until } = options;
     const merged = new Map<string, BreadcrumbEntry>();
+    // Revisions of a repeated entry that run past the cutoff: only its first occurrence is known
+    // to be before it, so that is all such an entry keeps when no earlier revision survived.
+    const spanning = new Map<string, BreadcrumbEntry>();
     for (const file of files) {
         for (const line of file.lines) {
             const entry = parseLine(line);
-            if (isEntry(entry) && (options.until === undefined || entry.timeMs <= options.until)) {
-                merged.set(`${entry.kind}:${entry.seq}`, entry);
+            if (!isEntry(entry)) {
+                continue;
             }
+            const key = `${entry.kind}:${entry.seq}`;
+            if (until === undefined || entry.lastTimeMs <= until) {
+                merged.set(key, entry);
+            } else if (entry.timeMs <= until && !spanning.has(key)) {
+                spanning.set(key, { ...entry, lastTimeMs: entry.timeMs, repeat: 1 });
+            }
+        }
+    }
+    for (const [key, entry] of spanning) {
+        if (!merged.has(key)) {
+            merged.set(key, entry);
         }
     }
     return breadcrumbsAttachment(

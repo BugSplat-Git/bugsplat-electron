@@ -103,6 +103,10 @@ export class BreadcrumbRecorder {
             this.disabled = true;
             this.lanes.breadcrumb = [];
             this.lanes.log = [];
+            // An earlier run's journal must not be taken for this run's at the next launch.
+            if (context.directories) {
+                removeDirectories(context.directories, context.logger);
+            }
             return;
         }
         this.options = options;
@@ -235,6 +239,18 @@ function prepareDirectory({ directory, previousDirectory }: BreadcrumbDirectorie
         mkdirSync(directory, { recursive: true });
     } catch (error) {
         logger.warn(`breadcrumbs: cannot prepare ${directory}`, error);
+    }
+}
+
+function removeDirectories(
+    { directory, previousDirectory }: BreadcrumbDirectories,
+    logger: Logger,
+) {
+    try {
+        rmSync(directory, { recursive: true, force: true });
+        rmSync(previousDirectory, { recursive: true, force: true });
+    } catch (error) {
+        logger.warn(`breadcrumbs: cannot remove ${directory}`, error);
     }
 }
 

@@ -30,6 +30,8 @@ export interface BreadcrumbSourceDeps {
     net: () => Parameters<typeof wrapNet>[0] | null;
     tracker: WebContentsTrackerDeps;
     console: Console;
+    /** Whether a frame's console output may be kept, by the same policy as `trustSender`. */
+    trustFrame?: (event: { sender: WebContents; senderFrame: unknown }) => boolean;
 }
 
 function safe<T>(fn: () => T): T | undefined {
@@ -283,14 +285,29 @@ export function installBreadcrumbSources(
                 }
                 if (automatic.console) {
                     contents.on('console-message', ((...args: unknown[]) =>
-                        onConsoleMessage(args)) as never);
+                        onConsoleMessage(contents, args)) as never);
                 }
             }, deps.tracker),
         );
     }
 
-    const onConsoleMessage = (args: unknown[]): void => {
+    const trusted = (contents: WebContents, frame: unknown): boolean => {
+        if (!deps.trustFrame) {
+            return true;
+        }
+        try {
+            return deps.trustFrame({ sender: contents, senderFrame: frame }) === true;
+        } catch {
+            return false;
+        }
+    };
+
+    const onConsoleMessage = (contents: WebContents, args: unknown[]): void => {
         const [event] = args as [Record<string, unknown> | undefined];
+        // Electron 35+ puts the frame on the event; older releases only name the page.
+        if (!trusted(contents, event?.frame ?? safe(() => contents.mainFrame))) {
+            return;
+        }
         const positional = typeof args[1] === 'number';
         const level = positional
             ? CONSOLE_LEVEL_NUMBERS[args[1] as number]

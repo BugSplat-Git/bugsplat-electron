@@ -18,7 +18,10 @@ import { NATIVE_UPLOAD_LIMITS, NativeUploader } from './native-upload';
 import { buildSubmitUrl } from './native';
 import { breadcrumbsOnNativeCrashes, replayOnNativeCrashes, usesSdkNativeUpload } from './options';
 import { breadcrumbRecorder } from './breadcrumbs';
-import { installBreadcrumbSources } from './signals/breadcrumb-sources';
+import {
+    defaultBreadcrumbSourceDeps,
+    installBreadcrumbSources,
+} from './signals/breadcrumb-sources';
 import { installReplay, replayPreloadPath } from './replay';
 import { createFetch } from './transport';
 
@@ -90,11 +93,16 @@ export function defaultSteps(): InitStep[] {
                 });
                 client.breadcrumbs = recorder;
                 if (options.breadcrumbs) {
+                    const trustSender = options.trustSender ?? trustTopLevelFrames;
                     recorder.stopSources = installBreadcrumbSources(
                         client,
                         recorder,
                         options.breadcrumbs,
                         logger,
+                        {
+                            ...defaultBreadcrumbSourceDeps(),
+                            trustFrame: (event) => trustSender(event as never),
+                        },
                     );
                 }
             },

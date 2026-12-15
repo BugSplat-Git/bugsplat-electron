@@ -42,22 +42,24 @@ export function requestBreadcrumb(
     return { message, level: 'error', data: { error: outcome.error, api } };
 }
 
-/** The error name or message of a failed request, as recorded. */
+/** The error name or message of a failed request, as recorded. Never throws. */
 export function requestError(error: unknown): string {
-    if (error instanceof Error || (typeof error === 'object' && error !== null)) {
-        const { name, message } = error as { name?: unknown; message?: unknown };
-        if (name === 'AbortError') {
-            return 'AbortError';
+    try {
+        if (error instanceof Error || (typeof error === 'object' && error !== null)) {
+            const { name, message } = error as { name?: unknown; message?: unknown };
+            if (name === 'AbortError') {
+                return 'AbortError';
+            }
+            if (typeof message === 'string' && message) {
+                return withoutUrlSecrets(message.split('\n')[0]);
+            }
         }
-        if (typeof message === 'string' && message) {
-            return withoutUrlSecrets(message.split('\n')[0]);
-        }
+        return withoutUrlSecrets(String(error).split('\n')[0]);
+    } catch {
+        return 'Error';
     }
-    return withoutUrlSecrets(String(error).split('\n')[0]);
 }
 
 function withoutUrlSecrets(text: string): string {
-    return text.replace(/\w+:\/\/[^\s'"<>]+/g, (url) =>
-        urlWithoutQuery(url).replace(/^(\w+:\/\/)[^/@]*@/, '$1'),
-    );
+    return text.replace(/\w+:\/\/[^\s'"<>]+/g, (url) => urlWithoutQuery(url));
 }

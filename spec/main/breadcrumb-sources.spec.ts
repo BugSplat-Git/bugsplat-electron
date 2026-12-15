@@ -16,6 +16,7 @@ function setup(
     options: BreadcrumbsOptions = {},
     ready = false,
     before: (app: EventEmitter) => void = () => undefined,
+    trustFrame?: BreadcrumbSourceDeps['trustFrame'],
 ) {
     const test = createTestClient();
     const recorder = new BreadcrumbRecorder();
@@ -48,6 +49,7 @@ function setup(
         net: () => net,
         tracker: { app: app as never, existing: () => [] },
         console: fakeConsole as never,
+        trustFrame,
     };
     const dispose = installBreadcrumbSources(
         test.client,
@@ -226,6 +228,27 @@ describe('automatic breadcrumbs', () => {
             ['log', 'console', 'warning', 'Deprecated API', { source: 'app://x.js', line: 7 }],
             ['log', 'console', 'error', 'old style', { source: 'app://y.js', line: 12 }],
         ]);
+    });
+
+    it('keeps console messages only from frames the trust policy accepts', () => {
+        const trustFrame = vi.fn(({ senderFrame }: { senderFrame: unknown }) =>
+            (senderFrame as { url: string }).url.startsWith('app://'),
+        );
+        const { app, entries } = setup({}, false, undefined, trustFrame);
+        const contents = fakeContents();
+        app.emit('web-contents-created', {}, contents);
+        contents.emit('console-message', {
+            level: 'error',
+            message: 'from the app',
+            frame: { url: 'app://index.html' },
+        });
+        contents.emit('console-message', {
+            level: 'error',
+            message: 'from sign-in',
+            frame: { url: 'https://login.example.com/' },
+        });
+        expect(entries().map((e) => e.message)).toEqual(['from the app']);
+        expect(trustFrame).toHaveBeenCalledWith(expect.objectContaining({ sender: contents }));
     });
 
     it("keeps the main process's console warnings and errors, and never its own diagnostics", () => {

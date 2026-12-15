@@ -103,7 +103,7 @@ export function urlWithoutQuery(url: string): string {
         parsed.hash = '';
         return parsed.href;
     } catch {
-        return url.split(/[?#]/)[0];
+        return url.split(/[?#]/)[0].replace(/^([a-z][\w+.-]*:\/\/)[^/@]*@/i, '$1');
     }
 }
 

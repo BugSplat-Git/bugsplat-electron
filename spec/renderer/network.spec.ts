@@ -46,6 +46,23 @@ describe('installNetworkBreadcrumbs', () => {
         ]);
     });
 
+    it("resolves relative URLs against the document's base URL when the request starts", async () => {
+        const scope = {
+            ...fakeScope(),
+            location: { href: 'app://bundle/index.html' },
+            document: { baseURI: 'app://bundle/api/' },
+        };
+        const record = vi.fn();
+        installNetworkBreadcrumbs(scope as never, record);
+        const pending = scope.fetch('missing');
+        scope.location.href = 'app://bundle/other/page.html';
+        scope.document.baseURI = 'app://bundle/other/';
+        await pending;
+        expect(record.mock.calls[0][0].message).toBe(
+            'Request failed: GET app://bundle/api/missing',
+        );
+    });
+
     it('records failed XMLHttpRequests once per send, and restores everything', () => {
         const scope = fakeScope();
         const { fetch } = scope;

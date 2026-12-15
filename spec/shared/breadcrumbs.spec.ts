@@ -50,6 +50,9 @@ describe('urlWithoutQuery', () => {
             'https://example.com/api/orders',
         );
         expect(urlWithoutQuery('not a url?x=1')).toBe('not a url');
+        expect(urlWithoutQuery('https://alice:secret@example.com:invalid/api?token=x')).toBe(
+            'https://example.com:invalid/api',
+        );
     });
 });
 
@@ -70,6 +73,7 @@ describe('requestError', () => {
                 new Error('fetch https://alice:secret@example.com/api?token=x failed\nmore'),
             ),
         ).toBe('fetch https://example.com/api failed');
+        expect(requestError(Object.create(null))).toBe('Error');
         expect(requestError('GET https://bob:pw@example.com/x#frag')).toBe(
             'GET https://example.com/x',
         );

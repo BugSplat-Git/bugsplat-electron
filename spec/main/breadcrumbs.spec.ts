@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -176,6 +176,22 @@ describe('BreadcrumbRecorder', () => {
         ]);
     });
 
+    it("removes an earlier run's journal when breadcrumbs are off", async () => {
+        const root = mkdtempSync(join(tmpdir(), 'bugsplat-breadcrumbs-'));
+        const directory = join(root, 'breadcrumbs');
+        const { crumbs, configure } = recorder({}, directory);
+        configure();
+        crumbs.add('breadcrumb', 'enabled run');
+        await crumbs.flush();
+        crumbs.configure(false, {
+            sdkVersion: '1.2.3',
+            logger: logger(),
+            directories: { directory, previousDirectory: `${directory}-previous` },
+        });
+        expect(existsSync(directory)).toBe(false);
+        expect(existsSync(`${directory}-previous`)).toBe(false);
+    });
+
     it('starts the other journal file with a snapshot when the current one is full', async () => {
         const root = mkdtempSync(join(tmpdir(), 'bugsplat-breadcrumbs-'));
         const directory = join(root, 'breadcrumbs');
@@ -220,6 +236,35 @@ describe('BreadcrumbRecorder', () => {
             ),
         ).toEqual(['one']);
         expect(await readBreadcrumbDirectory(directory, { until: start - 1 })).toEqual([]);
+    });
+
+    it('keeps a repeated entry as it was at the cutoff', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'bugsplat-breadcrumbs-'));
+        const directory = join(root, 'breadcrumbs');
+        const { crumbs, configure, tick } = recorder({}, directory);
+        configure();
+        crumbs.add('log', 'same', { level: 'warning' });
+        await crumbs.flush();
+        const firstTime = read(crumbs.attachments()).entries[0].timeMs;
+        tick(5000);
+        crumbs.add('log', 'same', { level: 'warning' });
+        await crumbs.flush();
+        const [entry] = read(
+            await readBreadcrumbDirectory(directory, { until: firstTime + 1 }),
+        ).entries;
+        expect(entry).toEqual(expect.objectContaining({ repeat: 1, lastTimeMs: firstTime }));
+        tick(5000);
+        crumbs.add('log', 'same', { level: 'warning' });
+        await crumbs.flush();
+        const only = mkdtempSync(join(tmpdir(), 'bugsplat-breadcrumbs-'));
+        for (const name of readdirSync(directory)) {
+            const lines = readFileSync(join(directory, name), 'utf8').split('\n').filter(Boolean);
+            writeFileSync(join(only, name), [lines[0], lines.at(-1)].join('\n') + '\n');
+        }
+        const [spanning] = read(
+            await readBreadcrumbDirectory(only, { until: firstTime + 6000 }),
+        ).entries;
+        expect(spanning).toEqual(expect.objectContaining({ repeat: 1, lastTimeMs: firstTime }));
     });
 
     it('moves the previous run aside at startup', async () => {

@@ -11,6 +11,7 @@ interface NetworkScope {
     fetch?: unknown;
     XMLHttpRequest?: { prototype: XMLHttpRequest };
     location?: { href: string };
+    document?: { baseURI?: string };
 }
 
 const INSTALLED_KEY = '__bugsplatNetworkBreadcrumbs';
@@ -30,16 +31,17 @@ export function installNetworkBreadcrumbs(
         return () => undefined;
     }
     flags[INSTALLED_KEY] = true;
+    // Resolved when the request starts, against the document's base URL, as the browser does.
     const absolute = (url: string): string => {
         try {
-            return new URL(url, scope.location?.href).href;
+            return new URL(url, scope.document?.baseURI ?? scope.location?.href).href;
         } catch {
             return url;
         }
     };
     const note = (target: Target, outcome: RequestOutcome, api: string): void => {
         try {
-            const crumb = requestBreadcrumb(target.method, absolute(target.url), outcome, api);
+            const crumb = requestBreadcrumb(target.method, target.url, outcome, api);
             if (crumb) {
                 record(crumb);
             }
@@ -73,7 +75,7 @@ export function installNetworkBreadcrumbs(
                 const method =
                     (args[1] as { method?: unknown } | undefined)?.method ?? request?.method;
                 target = {
-                    url: request ? (request.url as string) : String(args[0]),
+                    url: absolute(request ? (request.url as string) : String(args[0])),
                     method: typeof method === 'string' ? method : undefined,
                 };
             } catch {
@@ -121,7 +123,7 @@ export function installNetworkBreadcrumbs(
         const send = prototype.send;
         swap(prototype, 'open', function (this: XMLHttpRequest, ...args: unknown[]): void {
             try {
-                targets.set(this, { method: String(args[0]), url: String(args[1]) });
+                targets.set(this, { method: String(args[0]), url: absolute(String(args[1])) });
             } catch {
                 // keep going without a breadcrumb
             }
