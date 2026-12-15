@@ -68,8 +68,8 @@ let claims = 0;
 export const PENDING_REPLAY_WINDOW_MS = 120_000;
 
 /**
- * At the next launch, the recording the hung run left in its run directory, if it was last
- * written shortly before the pending file.
+ * The recording the hung run left in its run directory (read at the next launch, or by another
+ * instance sharing userData), if it was last written shortly before the pending file.
  */
 async function previousRunReplay(
     client: BugSplatElectron,
@@ -90,7 +90,7 @@ async function previousRunReplay(
     });
 }
 
-/** At the next launch, the breadcrumbs the hung run left, up to when the pending file was written. */
+/** The breadcrumbs the hung run left in its run directory, up to when the pending file was written. */
 async function previousRunBreadcrumbs(
     client: BugSplatElectron,
     claim: string,
@@ -154,14 +154,15 @@ export async function postPendingHang(
                 continue;
             }
             const { report, session } = pending;
-            const replay =
-                postedFrom === 'next-launch'
-                    ? await previousRunReplay(client, claim, session.replayRunId)
-                    : undefined;
-            const breadcrumbs =
-                postedFrom === 'next-launch'
-                    ? await previousRunBreadcrumbs(client, claim, session.replayRunId)
-                    : undefined;
+            // The current recording and breadcrumbs only go with this run's own report:
+            // instances sharing userData share the pending file, so it may be another run's.
+            const own = postedFrom === 'pending' && session.replayRunId === client.runs?.runId;
+            const replay = own
+                ? undefined
+                : await previousRunReplay(client, claim, session.replayRunId);
+            const breadcrumbs = own
+                ? undefined
+                : await previousRunBreadcrumbs(client, claim, session.replayRunId);
             await client.report({
                 kind: 'crash',
                 origin: 'main.unresponsive',

@@ -138,7 +138,7 @@ describe('RunRegistry', () => {
     });
 });
 
-describe.runIf(process.platform !== 'win32')('osRunLiveness', () => {
+describe('osRunLiveness', () => {
     it('sees the lock of another process until that process is killed', async () => {
         const directory = mkdtempSync(join(tmpdir(), 'bugsplat-run-'));
         const liveness = osRunLiveness();
@@ -172,7 +172,7 @@ describe.runIf(process.platform !== 'win32')('osRunLiveness', () => {
         expect(liveness.isLive(directory)).toBe(false);
     });
 
-    it.runIf(process.platform === 'darwin')('releases its own lock', () => {
+    it.runIf(process.platform !== 'linux')('releases its own lock', () => {
         const directory = mkdtempSync(join(tmpdir(), 'bugsplat-run-'));
         const liveness = osRunLiveness();
         const release = liveness.acquire(directory);
