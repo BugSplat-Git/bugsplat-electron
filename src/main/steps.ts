@@ -16,7 +16,8 @@ import { installUnresponsive } from './signals/unresponsive';
 import { NATIVE_UPLOAD_LIMITS, NativeUploader } from './native-upload';
 import { buildSubmitUrl } from './native';
 import { usesSdkNativeUpload } from './options';
-import { installReplay, replayPreloadPath } from './replay';
+import { installReplay, replayDirectoryOf, replayPreloadPath } from './replay';
+import { readReplayDirectory } from './replay-segments';
 import { createFetch } from './transport';
 import { RunRegistry } from './runs';
 
@@ -131,6 +132,7 @@ export function defaultSteps(): InitStep[] {
                     return;
                 }
                 const replay = client.replay;
+                const runs = client.runs;
                 const uploader = new NativeUploader({
                     databasePath: app.getPath('crashDumps'),
                     statePath: join(app.getPath('userData'), 'bugsplat', 'native-uploads.json'),
@@ -140,7 +142,10 @@ export function defaultSteps(): InitStep[] {
                     fetch: createFetch(options.transport),
                     logger,
                     currentReplay: () => replay.attachments(),
-                    previousReplayDirectory: replay.previousDirectory,
+                    runId: runs.runId,
+                    isRunLive: (runId) => runs.isLive(runId),
+                    runReplay: (runId) =>
+                        readReplayDirectory(replayDirectoryOf(runs.directoryOf(runId)), { runId }),
                 });
                 client.nativeUploader = uploader;
                 // Before anything waits on the network, so an early exit can't lose it.

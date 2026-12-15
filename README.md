@@ -268,6 +268,7 @@ init({
 
 - A renderer, GPU or utility process crash is sent as soon as its minidump is written, with the recording as it is then. The process-gone report sent for that crash, if you turned one on, carries no recording, so it isn't sent twice.
 - A main-process crash is sent at the next launch, a few seconds after the app is ready, with the crashed run's recording. **If the app is never opened again, the crash is never reported.** To have Crashpad upload main-process crashes right away, leave replay off.
+- Each minidump names the run that wrote it in the `bugsplat.run` crash key, and is sent with that run's recording. With several instances running, an instance never sends another's recording with its dumps, and leaves the minidumps of an instance that is still running to that instance. A minidump that names no run (written before this version) is sent without a recording.
 - Each minidump is sent once. Failed uploads are retried twice in the same run (after 2 and 10 seconds), then at up to 5 launches. At most 5 minidumps from earlier runs are sent per launch, newest first, and minidumps older than 7 days are not sent.
 - `beforePost` doesn't see native crashes, as without replay. `native.uploadToServer: false` still means nothing is uploaded.
 
