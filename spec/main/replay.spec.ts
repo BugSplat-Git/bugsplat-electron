@@ -420,6 +420,27 @@ describe('ReplayController', () => {
         expect(await second.attachments()).toEqual([]);
         expect((await readReplayDirectory(second.previousDirectory)).length).toBe(2);
     });
+
+    it("never attaches an earlier run's recording left in the directory", async () => {
+        const first = controller();
+        first.replay.prepareDirectory();
+        const a = fakeContents(1);
+        first.ready(a);
+        first.events(a, [meta(), full()]);
+        await first.replay.writer.flush();
+        // As if the directory could not be moved aside at launch.
+        const second = new ReplayController(first.replay.options, {
+            directory: first.replay.directory,
+            previousDirectory: first.replay.previousDirectory,
+            logger: logger(),
+            ipcMain: { handle: vi.fn(), on: vi.fn() } as never,
+            app: new EventEmitter() as never,
+            focused: () => null,
+            trust: () => true,
+        });
+        expect((await readReplayDirectory(second.directory)).length).toBe(2);
+        expect(await second.attachments()).toEqual([]);
+    });
 });
 
 describe('reports', () => {

@@ -197,7 +197,10 @@ export class SegmentWriter {
     attachments(): Promise<BugSplatAttachment[]> {
         // Read in the write queue, so no slot is reused between reading the manifest and
         // reading the segments.
-        const read = this.chain.then(() => readReplayDirectory(this.options.directory));
+        // Only this run's manifest: never a recording an earlier run left in the directory.
+        const read = this.chain.then(() =>
+            readReplayDirectory(this.options.directory, { runId: this.options.runId }),
+        );
         this.chain = read.then(() => undefined);
         return read;
     }
