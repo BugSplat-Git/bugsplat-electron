@@ -19,7 +19,7 @@ import { usesSdkNativeUpload } from './options';
 import { installReplay, replayDirectoryOf, replayPreloadPath } from './replay';
 import { readReplayDirectory } from './replay-segments';
 import { createFetch } from './transport';
-import { RunRegistry, currentRunId } from './runs';
+import { RunRegistry } from './runs';
 
 /** Setup steps run by `init()` after the native reporter and main-process handlers. */
 export function defaultSteps(): InitStep[] {
@@ -143,7 +143,10 @@ export function defaultSteps(): InitStep[] {
                     return;
                 }
                 const replay = client.replay;
-                const runs = client.runs;
+                // Without a run directory of its own, this run still tells which runs are live.
+                const runs =
+                    client.runs ??
+                    new RunRegistry({ root: join(app.getPath('userData'), 'bugsplat'), logger });
                 const uploader = new NativeUploader({
                     databasePath: app.getPath('crashDumps'),
                     statePath: join(app.getPath('userData'), 'bugsplat', 'native-uploads.json'),
@@ -153,21 +156,19 @@ export function defaultSteps(): InitStep[] {
                     fetch: createFetch(options.transport),
                     logger,
                     currentReplay: async () => (replay ? replay.attachments() : []),
-                    runId: runs?.runId ?? currentRunId(),
-                    isRunLive: (runId) => runs?.isLive(runId) ?? false,
-                    runReplay: async (runId) =>
-                        runs
-                            ? readReplayDirectory(replayDirectoryOf(runs.directoryOf(runId)), {
-                                  runId,
-                              })
-                            : [],
+                    runId: runs.runId,
+                    isRunLive: (runId) => runs.isLive(runId),
+                    runReplay: (runId) =>
+                        readReplayDirectory(replayDirectoryOf(runs.directoryOf(runId)), { runId }),
                 });
                 client.nativeUploader = uploader;
                 // Before anything waits on the network, so an early exit can't lose it.
+                // Runs that are over are removed only once every recording they hold for a dump
+                // was kept; otherwise a later launch tries again.
                 void uploader
                     .keepEarlierReplays()
-                    .catch(() => undefined)
-                    .finally(() => runs?.sweep());
+                    .then((kept) => kept && runs.sweep())
+                    .catch(() => undefined);
                 void app
                     .whenReady()
                     .then(() => {
