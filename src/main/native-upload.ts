@@ -532,9 +532,18 @@ export class NativeUploader {
     }
 
     private async send(dump: Dump): Promise<boolean> {
+        if (this.now() - dump.mtimeMs > NATIVE_UPLOAD_LIMITS.maxAgeMs) {
+            await this.mark(dump.id, 'skipped');
+            return false;
+        }
+        // A file that can't be read now (in use, too many open files) is tried again later;
+        // only one that was read and is not a complete minidump is given up.
         const data = await fs.readFile(dump.path).catch(() => null);
-        const info = data ? readMinidumpUploadInfo(new Uint8Array(data)) : null;
-        if (!data || !info) {
+        if (!data) {
+            return false;
+        }
+        const info = readMinidumpUploadInfo(new Uint8Array(data));
+        if (!info) {
             if (this.now() - dump.mtimeMs > 60_000) {
                 this.deps.logger.warn(`skipping an unreadable crash dump: ${basename(dump.path)}`);
                 await this.mark(dump.id, 'skipped');

@@ -1,4 +1,5 @@
 import {
+    chmodSync,
     existsSync,
     mkdirSync,
     mkdtempSync,
@@ -532,6 +533,30 @@ describe('NativeUploader', () => {
         const test = setup();
         expect(await test.uploader().onProcessGone()).toBe(0);
         expect(test.fetch).not.toHaveBeenCalled();
+    });
+
+    it('tries a dump it could not open again later instead of giving it up', async () => {
+        const test = setup();
+        const path = test.addDump(1, 120_000);
+        chmodSync(path, 0);
+        try {
+            expect(await test.uploader().uploadEarlierDumps()).toBe(0);
+            expect(existsSync(join(test.root, 'native-uploads.json'))).toBe(false);
+        } finally {
+            chmodSync(path, 0o644);
+        }
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+    });
+
+    it('never sends a dump of this run once it is older than maxAgeMs', async () => {
+        const test = setup();
+        const uploader = test.uploader();
+        test.advance(1_000);
+        test.addDump(1, 0);
+        test.advance(NATIVE_UPLOAD_LIMITS.maxAgeMs + 1_000);
+        await (uploader as unknown as { uploadNewDumps(): Promise<void> }).uploadNewDumps();
+        expect(test.fetch).not.toHaveBeenCalled();
+        expect(test.state().reports[uuid(1)].status).toBe('skipped');
     });
 
     it('skips a dump it cannot read once it is old enough not to be in progress', async () => {
