@@ -458,13 +458,14 @@ export function installIpc(
 
     const onReplay = async (event: IpcMainInvokeEvent, raw: unknown): Promise<void> => {
         try {
-            if (!trust(event) || !updateLimiter.take(limitKey(safe(() => event.sender)))) {
+            if (!trust(event)) {
                 return;
             }
             const paused = isRecord(raw) ? raw.paused : undefined;
+            // Pausing is never throttled: it is how a page keeps sensitive content out.
             if (paused === true) {
                 client.pauseReplay();
-            } else if (paused === false) {
+            } else if (paused === false && updateLimiter.take(limitKey(safe(() => event.sender)))) {
                 client.resumeReplay();
             }
         } catch (error) {

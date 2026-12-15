@@ -7,7 +7,7 @@ import {
     type IpcMainInvokeEvent,
     type WebContents,
 } from 'electron';
-import { mkdirSync, renameSync, rmSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Logger } from '../shared/logger';
 import {
@@ -18,7 +18,7 @@ import {
 } from '../shared/protocol';
 import { sessionNowMs, sessionStartMs } from './clock';
 import type { ResolvedReplayOptions } from './options';
-import { SegmentWriter } from './replay-segments';
+import { REPLAY_RUN_FILE, SegmentWriter } from './replay-segments';
 
 export const RRWEB_VERSION: string = __RRWEB_VERSION__;
 
@@ -110,6 +110,10 @@ export class ReplayController {
                 rmSync(directory, { recursive: true, force: true });
             }
             mkdirSync(directory, { recursive: true });
+            writeFileSync(
+                join(directory, REPLAY_RUN_FILE),
+                JSON.stringify({ startedAt: Date.now() }),
+            );
         } catch (error) {
             logger.warn(`replay: cannot prepare ${directory}`, error);
         }
@@ -179,7 +183,14 @@ export class ReplayController {
     };
 
     private readonly onEvents = (event: IpcMainEvent, lines: unknown): void => {
-        if (this.paused || event.sender !== this.active || !Array.isArray(lines)) {
+        // The active WebContents can have navigated to a page the app does not trust, and its
+        // subframes share it as sender, so trust is checked for every batch.
+        if (
+            this.paused ||
+            event.sender !== this.active ||
+            !Array.isArray(lines) ||
+            !this.deps.trust(event)
+        ) {
             return;
         }
         this.writer.append(lines);

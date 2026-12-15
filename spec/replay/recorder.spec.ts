@@ -1,17 +1,22 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
-import { createRecorder } from '../../src/replay';
+import { blockSelector, createRecorder } from '../../src/replay';
 
 type Emit = (event: { type: number; data?: unknown; timestamp: number }) => void;
 
 function setup() {
     let emit: Emit = () => undefined;
     const stopRecording = vi.fn();
-    const record = vi.fn((options: { emit: Emit }) => {
-        emit = options.emit;
-        return stopRecording;
-    });
+    const record = Object.assign(
+        vi.fn((options: { emit: Emit }) => {
+            emit = options.emit;
+            return stopRecording;
+        }),
+        { takeFullSnapshot: vi.fn() },
+    );
     const timers: Array<() => void> = [];
+    const checkouts = new Map<number, () => void>();
+    let nextCheckout = 0;
     const send = vi.fn();
     let clock = 1_796_650_000_000;
     const recorder = createRecorder(
@@ -26,7 +31,14 @@ function setup() {
         {
             send,
             record: record as never,
-            setTimeout: (fn) => timers.push(fn),
+            setTimeout: (fn, ms) => {
+                if (ms !== 15000) {
+                    return timers.push(fn);
+                }
+                checkouts.set(++nextCheckout, fn);
+                return nextCheckout;
+            },
+            clearTimeout: (handle) => checkouts.delete(handle as number),
             now: () => (clock += 10),
         },
     );
@@ -36,6 +48,7 @@ function setup() {
         stopRecording,
         send,
         timers,
+        checkouts,
         emit: (e: Parameters<Emit>[0]) => emit(e),
     };
 }
@@ -48,7 +61,7 @@ describe('replay recorder', () => {
         expect(record).toHaveBeenCalledTimes(1);
         expect(record.mock.calls[0][0]).toMatchObject({
             checkoutEveryNms: 15000,
-            maskAllInputs: true,
+            maskInputOptions: expect.objectContaining({ text: true, password: true, hidden: true }),
             blockClass: 'private',
             recordCanvas: false,
             inlineStylesheet: true,
@@ -104,6 +117,35 @@ describe('replay recorder', () => {
         emit({ type: 3, data: { source: 2, type: 0 }, timestamp: 10 });
         expect(send).toHaveBeenCalledTimes(3);
         expect(send.mock.calls[2][0]).toHaveLength(4);
+    });
+
+    it('takes a checkout when the page stays idle for checkoutEveryMs', () => {
+        const { recorder, record, checkouts, emit } = setup();
+        recorder.start();
+        emit({ type: 4, data: { width: 1, height: 1 }, timestamp: 1 });
+        emit({ type: 2, data: {}, timestamp: 2 });
+        expect(checkouts.size).toBe(1);
+        emit({ type: 4, data: { width: 1, height: 1 }, timestamp: 3 });
+        expect(checkouts.size).toBe(1);
+        const [[id, fire]] = [...checkouts];
+        checkouts.delete(id);
+        fire();
+        expect(record.takeFullSnapshot).toHaveBeenCalledWith(true);
+        emit({ type: 4, data: { width: 1, height: 1 }, timestamp: 4 });
+        expect(checkouts.size).toBe(1);
+        recorder.stop();
+        expect(checkouts.size).toBe(0);
+    });
+
+    it('blocks radio buttons and checkboxes when masking inputs, keeping the app selector', () => {
+        const base = { checkoutEveryMs: 15000, recordCanvas: false } as never as Parameters<
+            typeof blockSelector
+        >[0];
+        expect(blockSelector({ ...base, maskAllInputs: false })).toBeUndefined();
+        expect(blockSelector({ ...base, maskAllInputs: false, blockSelector: '.x' })).toBe('.x');
+        expect(blockSelector({ ...base, maskAllInputs: true, blockSelector: '.x' })).toBe(
+            '.x, input[type="radio" i], input[type="checkbox" i]',
+        );
     });
 
     it('stops recording and drops what it has not sent', () => {

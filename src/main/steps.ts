@@ -144,6 +144,7 @@ export function defaultSteps(): InitStep[] {
                     statePath: join(app.getPath('userData'), 'bugsplat', 'native-uploads.json'),
                     submitUrl: options.native.submitURL || buildSubmitUrl(options.database),
                     compress: options.native.compress,
+                    rateLimit: options.native.rateLimit,
                     fetch: createFetch(options.transport),
                     logger,
                     currentAttachments: async () => [
@@ -156,6 +157,8 @@ export function defaultSteps(): InitStep[] {
                 client.nativeUploader = uploader;
                 client.dumpsCarryReplay = !!replay;
                 client.dumpsCarryBreadcrumbs = !!breadcrumbs;
+                // Before anything waits on the network, so an early exit can't lose it.
+                void uploader.keepEarlierReplays().catch(() => undefined);
                 void app
                     .whenReady()
                     .then(() => {

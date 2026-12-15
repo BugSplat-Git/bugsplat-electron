@@ -1,4 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    utimesSync,
+    writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -18,7 +25,7 @@ import {
     usesSdkNativeUpload,
 } from '../../src/main/options';
 import { BREADCRUMBS_FILE } from '../../src/main/breadcrumb-journal';
-import { REPLAY_MANIFEST, SEGMENT_FILES } from '../../src/main/replay-segments';
+import { REPLAY_MANIFEST, REPLAY_RUN_FILE, SEGMENT_FILES } from '../../src/main/replay-segments';
 import { buildMinidump } from '../helpers/minidump';
 
 const NOW = 1_800_000_000_000;
@@ -33,6 +40,8 @@ const PREVIOUS_MANIFEST = JSON.stringify({
     height: 600,
     files: [SEGMENT_FILES[0]],
 });
+const PREVIOUS_SEGMENT =
+    '{"type":4,"data":{"width":800,"height":600},"timestamp":1}\n{"type":2,"data":{},"timestamp":2}\n';
 const uuid = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
 
 const parameters = {
@@ -57,7 +66,7 @@ interface Posted {
     gzip: boolean;
 }
 
-function setup(options: { compress?: boolean; replay?: boolean } = {}) {
+function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: boolean } = {}) {
     const root = mkdtempSync(join(tmpdir(), 'bugsplat-native-'));
     const database = join(root, 'Crashpad');
     const previous = join(root, 'replay-previous');
@@ -104,12 +113,14 @@ function setup(options: { compress?: boolean; replay?: boolean } = {}) {
         utimesSync(path, at, at);
         return path;
     };
-    const writePrevious = (ageMs: number) => {
+    const writePrevious = (startedAgoMs: number) => {
         mkdirSync(previous, { recursive: true });
         writeFileSync(join(previous, REPLAY_MANIFEST), PREVIOUS_MANIFEST);
-        writeFileSync(join(previous, SEGMENT_FILES[0]), '{"type":4}\n');
-        const at = (now - ageMs) / 1000;
-        utimesSync(join(previous, SEGMENT_FILES[0]), at, at);
+        writeFileSync(join(previous, SEGMENT_FILES[0]), PREVIOUS_SEGMENT);
+        writeFileSync(
+            join(previous, REPLAY_RUN_FILE),
+            JSON.stringify({ startedAt: now - startedAgoMs }),
+        );
     };
     const uploader = () =>
         new NativeUploader({
@@ -117,6 +128,7 @@ function setup(options: { compress?: boolean; replay?: boolean } = {}) {
             statePath,
             submitUrl: 'https://fred.bugsplat.com/post/electron/v2/crash.php',
             compress: options.compress ?? true,
+            rateLimit: options.rateLimit,
             fetch: fetch as never,
             logger,
             currentAttachments,
@@ -140,6 +152,8 @@ function setup(options: { compress?: boolean; replay?: boolean } = {}) {
         breadcrumbsPrevious,
         uploader,
         state,
+        root,
+        previous,
         advance: (ms: number) => (now += ms),
     };
 }
@@ -168,6 +182,13 @@ describe('readMinidumpUploadInfo', () => {
                 guid: '7fc58ce6-8b38-41f0-82b5-6459e29bb4c9',
             },
         });
+    });
+
+    it('keeps crash keys that share a name with an Object property', () => {
+        const info = readMinidumpUploadInfo(
+            buildMinidump({ process: { constructor: 'a', toString: 'b' } }),
+        );
+        expect(info?.parameters).toMatchObject({ constructor: 'a', toString: 'b' });
     });
 
     it('rejects files that are not complete Crashpad minidumps', () => {
@@ -239,7 +260,7 @@ describe('NativeUploader', () => {
         expect(post.files).toEqual({
             upload_file_minidump: `${uuid(1)}.dmp`,
             [REPLAY_MANIFEST]: PREVIOUS_MANIFEST,
-            [SEGMENT_FILES[0]]: '{"type":4}\n',
+            [SEGMENT_FILES[0]]: PREVIOUS_SEGMENT,
         });
         expect(test.state().reports[uuid(1)].status).toBe('sent');
 
@@ -247,10 +268,10 @@ describe('NativeUploader', () => {
         expect(test.posted).toHaveLength(1);
     });
 
-    it('sends no recording that ended long before the dump', async () => {
+    it('sends no recording from a run that started after the dump was written', async () => {
         const test = setup({ compress: false });
         test.addDump(1, 60_000);
-        test.writePrevious(60_000 + NATIVE_UPLOAD_LIMITS.pairWindowMs + 1000);
+        test.writePrevious(30_000);
         await test.uploader().uploadEarlierDumps();
         expect(test.posted[0].gzip).toBe(false);
         expect(Object.keys(test.posted[0].files)).toEqual(['upload_file_minidump']);
@@ -299,6 +320,41 @@ describe('NativeUploader', () => {
         writeJournal(later.breadcrumbsPrevious, NOW - 50_000);
         await later.uploader().uploadEarlierDumps();
         expect(Object.keys(later.posted[0].files)).toEqual(['upload_file_minidump']);
+    });
+
+    it("keeps the run's recording with its dump until a later launch sends it", async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        test.writePrevious(3_600_000);
+        const tries = NATIVE_UPLOAD_LIMITS.retryDelaysMs.length + 1;
+        test.responses.push(...Array.from({ length: tries }, () => new Error('offline')));
+        expect(await test.uploader().uploadEarlierDumps()).toBe(0);
+
+        // The next launch moves that run's recording away and keeps its own.
+        test.writePrevious(30_000);
+        writeFileSync(join(test.previous, SEGMENT_FILES[0]), 'replaced');
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+        expect(test.posted[0].files[SEGMENT_FILES[0]]).toBe(PREVIOUS_SEGMENT);
+        expect(existsSync(join(test.root, 'native-upload-replays', uuid(1)))).toBe(false);
+    });
+
+    it('gives up on an attempt that gets no response and tries again', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            const test = setup();
+            test.addDump(1, 60_000);
+            test.fetch.mockImplementationOnce(() => new Promise(() => undefined));
+            const sent = test.uploader().uploadEarlierDumps();
+            while (!test.fetch.mock.calls.length) {
+                await new Promise((resolve) => setImmediate(resolve));
+            }
+            await vi.advanceTimersByTimeAsync(NATIVE_UPLOAD_LIMITS.attemptTimeoutMs);
+            expect(await sent).toBe(1);
+            expect(test.fetch).toHaveBeenCalledTimes(2);
+            expect(test.fetch.mock.calls[0][1].signal?.aborted).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('sends at most maxPerLaunch dumps per launch, newest first, and the rest later', async () => {
@@ -391,6 +447,35 @@ describe('NativeUploader', () => {
         }
         expect(test.posted).toHaveLength(1);
         expect(test.posted[0].files[REPLAY_MANIFEST]).toBe('{"current":true}');
+    });
+
+    it('sends a dump written this run before the watcher started', async () => {
+        const test = setup();
+        const uploader = test.uploader();
+        test.addDump(4, 0);
+        const stop = uploader.watch();
+        try {
+            const deadline = Date.now() + 5_000;
+            while (!test.posted.length && Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+        } finally {
+            stop();
+        }
+        expect(test.posted.map((post) => post.files.upload_file_minidump)).toEqual([
+            `${uuid(4)}.dmp`,
+        ]);
+    });
+
+    it('with rateLimit, sends one dump an hour and skips the rest, as Crashpad does', async () => {
+        const test = setup({ rateLimit: true });
+        test.addDump(1, 60_000);
+        test.addDump(2, 120_000);
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+        expect(test.state().reports[uuid(2)].status).toBe('skipped');
+        test.advance(NATIVE_UPLOAD_LIMITS.rateLimitIntervalMs);
+        test.addDump(3, 1_000);
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
     });
 
     it('stops looking for a dump that never appears', async () => {

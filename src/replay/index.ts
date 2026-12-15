@@ -24,6 +24,37 @@ const INPUT = 5;
 // rrweb's MouseUp, Click, ContextMenu, DblClick and TouchEnd: the end of each interaction.
 const INTERACTION_ENDS = new Set([0, 2, 3, 4, 9]);
 
+// rrweb's maskAllInputs list leaves out hidden inputs, which often carry tokens.
+const MASK_ALL_INPUTS = {
+    color: true,
+    date: true,
+    'datetime-local': true,
+    email: true,
+    month: true,
+    number: true,
+    range: true,
+    search: true,
+    tel: true,
+    text: true,
+    time: true,
+    url: true,
+    week: true,
+    textarea: true,
+    select: true,
+    password: true,
+    hidden: true,
+};
+
+// rrweb records radio and checkbox values unmasked whatever maskInputOptions says, so with
+// maskAllInputs they are blocked (recorded as empty boxes) instead.
+const UNMASKABLE_INPUTS = 'input[type="radio" i], input[type="checkbox" i]';
+
+/** @internal Exposed for tests. */
+export function blockSelector(config: ReplayRecordConfig): string | undefined {
+    const selectors = [config.blockSelector, config.maskAllInputs ? UNMASKABLE_INPUTS : undefined];
+    return selectors.filter(Boolean).join(', ') || undefined;
+}
+
 type RecordedEvent = { type: number; data?: unknown };
 
 // Clicks and typing go out at once: they are often the last thing before a crash.
@@ -42,6 +73,7 @@ export interface ReplayRecorderDeps {
     send: (lines: string[]) => void;
     record: typeof record;
     setTimeout: (fn: () => void, ms: number) => unknown;
+    clearTimeout: (handle: unknown) => void;
     /** The main process's session clock, continued in this process. */
     now: () => number;
 }
@@ -51,6 +83,19 @@ export function createRecorder(config: ReplayRecordConfig, deps: ReplayRecorderD
     let stop: (() => void) | undefined;
     let buffer: string[] = [];
     let scheduled = false;
+    let checkout: unknown;
+
+    // rrweb checks checkoutEveryNms only when it emits an event, so an idle page would keep
+    // one old segment forever. Each checkout restarts this timer, which takes one when idle.
+    const scheduleCheckout = (): void => {
+        deps.clearTimeout(checkout);
+        checkout = deps.setTimeout(() => {
+            checkout = undefined;
+            if (stop) {
+                deps.record.takeFullSnapshot(true);
+            }
+        }, config.checkoutEveryMs);
+    };
 
     const flush = (): void => {
         scheduled = false;
@@ -70,6 +115,7 @@ export function createRecorder(config: ReplayRecordConfig, deps: ReplayRecorderD
                 emit: (event) => {
                     if (event.type === META) {
                         flush();
+                        scheduleCheckout();
                     }
                     buffer.push(JSON.stringify({ ...event, timestamp: deps.now() }));
                     if (event.type === FULL_SNAPSHOT || endsInteraction(event)) {
@@ -80,10 +126,10 @@ export function createRecorder(config: ReplayRecordConfig, deps: ReplayRecorderD
                     }
                 },
                 checkoutEveryNms: config.checkoutEveryMs,
-                maskAllInputs: config.maskAllInputs,
+                maskInputOptions: config.maskAllInputs ? MASK_ALL_INPUTS : { password: true },
                 maskTextSelector: config.maskTextSelector,
                 maskTextClass: config.maskTextClass,
-                blockSelector: config.blockSelector,
+                blockSelector: blockSelector(config),
                 blockClass: config.blockClass,
                 recordCanvas: config.recordCanvas,
                 inlineStylesheet: true,
@@ -98,6 +144,8 @@ export function createRecorder(config: ReplayRecordConfig, deps: ReplayRecorderD
         const current = stop;
         stop = undefined;
         current?.();
+        deps.clearTimeout(checkout);
+        checkout = undefined;
         buffer = [];
         scheduled = false;
     };
@@ -125,6 +173,17 @@ export async function installReplay(): Promise<void> {
     if (!isMainFrame) {
         return;
     }
+    // Main can send a control message as soon as it has marked this page ready, before the
+    // reply below arrives, so listen first and let the latest message win over the reply.
+    const control: { recorder?: ReturnType<typeof createRecorder>; record?: boolean } = {};
+    ipcRenderer.on(CHANNELS.replayControl, (_event, message: ReplayControlMessage) => {
+        control.record = !!message?.record;
+        if (control.record) {
+            control.recorder?.start();
+        } else {
+            control.recorder?.stop();
+        }
+    });
     const sentAt = performance.now();
     const ready = (await ipcRenderer.invoke(CHANNELS.replayReady)) as ReplayReadyResponse | null;
     if (!ready?.config) {
@@ -135,17 +194,12 @@ export async function installReplay(): Promise<void> {
         send: (lines) => ipcRenderer.send(CHANNELS.replayEvents, lines),
         record,
         setTimeout: (fn, ms) => setTimeout(fn, ms),
+        clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
         now,
     });
-    ipcRenderer.on(CHANNELS.replayControl, (_event, message: ReplayControlMessage) => {
-        if (message?.record) {
-            recorder.start();
-        } else {
-            recorder.stop();
-        }
-    });
+    control.recorder = recorder;
     window.addEventListener('pagehide', recorder.flush, true);
-    if (ready.record) {
+    if (control.record ?? ready.record) {
         recorder.start();
     }
 }

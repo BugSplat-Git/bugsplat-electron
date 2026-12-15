@@ -228,6 +228,23 @@ export interface ReadBreadcrumbsOptions {
     until?: number;
 }
 
+/** When the run that wrote a journal directory started (Unix ms), or null if there is none. */
+export async function readBreadcrumbRunStart(directory: string): Promise<number | null> {
+    let latest: JournalHeader | null = null;
+    for (const name of JOURNAL_FILES) {
+        const text = await fs.readFile(join(directory, name), 'utf8').catch(() => '');
+        const header = parseLine(text.split('\n')[0]) as JournalHeader | null;
+        if (
+            header?.format === JOURNAL_FORMAT &&
+            header.version === 1 &&
+            (!latest || header.generation > latest.generation)
+        ) {
+            latest = header;
+        }
+    }
+    return latest ? latest.sessionStartMs : null;
+}
+
 /** Read a journal directory back into the file a report carries. Never throws; `[]` when empty. */
 export async function readBreadcrumbDirectory(
     directory: string,
