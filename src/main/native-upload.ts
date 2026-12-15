@@ -27,6 +27,10 @@ export const NATIVE_UPLOAD_LIMITS = {
     rateLimitIntervalMs: 60 * 60 * 1000,
     /** Wait after the app is ready before sending dumps from earlier runs. */
     startupDelayMs: 3_000,
+    /** A claim on a dump older than this was left by a process that died while sending it. */
+    claimStaleMs: 10 * 60 * 1000,
+    /** A lock on the state file older than this was left by a process that died while saving. */
+    stateLockStaleMs: 10_000,
 } as const;
 
 /** Crashpad keeps reports here (`new/` holds dumps still being written). */
@@ -68,6 +72,53 @@ export interface NativeUploaderDeps {
 }
 
 const gzipAsync = promisify(gzip);
+
+function running(pid: number): boolean {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'EPERM';
+    }
+}
+
+/**
+ * Create `path` exclusively, so only one process (another instance of the app may share the
+ * crash database) holds it. One left by a process that is gone, or longer than `staleMs` ago,
+ * is taken over. Resolves a function that releases it, or null when someone else holds it.
+ */
+async function tryLock(path: string, staleMs: number): Promise<(() => Promise<void>) | null> {
+    await fs.mkdir(dirname(path), { recursive: true });
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            await fs.writeFile(path, String(process.pid), { flag: 'wx' });
+            return () => fs.rm(path, { force: true }).catch(() => undefined);
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+                throw error;
+            }
+            const stat = await fs.stat(path).catch(() => null);
+            const owner = Number(await fs.readFile(path, 'utf8').catch(() => ''));
+            const alive = !Number.isInteger(owner) || owner <= 0 || running(owner);
+            if (stat && alive && Date.now() - stat.mtimeMs < staleMs) {
+                return null;
+            }
+            await fs.rm(path, { force: true }).catch(() => undefined);
+        }
+    }
+    return null;
+}
+
+function parseState(text: string): UploadState | null {
+    try {
+        const parsed = JSON.parse(text) as UploadState;
+        return parsed?.version === 1 && parsed.reports && typeof parsed.reports === 'object'
+            ? parsed
+            : null;
+    } catch {
+        return null;
+    }
+}
 
 export async function listDumps(databasePath: string): Promise<Dump[]> {
     const dumps = new Map<string, Dump>();
@@ -138,6 +189,8 @@ export class NativeUploader {
     private loaded: Promise<void>;
     private readonly busy = new Set<string>();
     private readonly attempted = new Set<string>();
+    /** Entries pruned this run: never brought back from another instance's copy. */
+    private readonly pruned = new Set<string>();
     private chain: Promise<unknown> = Promise.resolve();
     private saving: Promise<void> = Promise.resolve();
     private prepared: Promise<void> = Promise.resolve();
@@ -394,10 +447,28 @@ export class NativeUploader {
         return run.finally(() => this.busy.delete(dump.id));
     }
 
+    /** Upload a dump unless another instance is sending it or already has. */
     private async upload(dump: Dump): Promise<boolean> {
         if (!this.isPending(dump.id)) {
             return false;
         }
+        const release = await tryLock(
+            join(dirname(this.deps.statePath), 'native-upload-claims', dump.id),
+            NATIVE_UPLOAD_LIMITS.claimStaleMs,
+        ).catch(() => null);
+        if (!release) {
+            return false;
+        }
+        try {
+            // Another instance may have sent it since this one read the state.
+            await this.merge();
+            return this.isPending(dump.id) ? await this.send(dump) : false;
+        } finally {
+            await release();
+        }
+    }
+
+    private async send(dump: Dump): Promise<boolean> {
         const data = await fs.readFile(dump.path).catch(() => null);
         const info = data ? readMinidumpUploadInfo(new Uint8Array(data)) : null;
         if (!data || !info) {
@@ -454,7 +525,13 @@ export class NativeUploader {
                     await this.mark(dump.id, 'sent', runs);
                     return true;
                 }
-                if (response.status >= 400 && response.status < 500 && response.status !== 429) {
+                // 408 and 429 are transient: retry them like a server error.
+                if (
+                    response.status >= 400 &&
+                    response.status < 500 &&
+                    response.status !== 408 &&
+                    response.status !== 429
+                ) {
                     this.deps.logger.warn(
                         `the crash dump ${dump.id} was rejected (HTTP ${response.status}); it will not be sent again`,
                     );
@@ -492,15 +569,40 @@ export class NativeUploader {
     }
 
     private async load(): Promise<void> {
-        try {
-            const parsed = JSON.parse(
-                await fs.readFile(this.deps.statePath, 'utf8'),
-            ) as UploadState;
-            if (parsed?.version === 1 && parsed.reports && typeof parsed.reports === 'object') {
-                this.state = parsed;
-            }
-        } catch {
+        const parsed = await this.readState();
+        if (parsed) {
+            this.state = parsed;
+        }
+    }
+
+    private readState(): Promise<UploadState | null> {
+        return fs
+            .readFile(this.deps.statePath, 'utf8')
+            .then(parseState)
+            .catch(() => null);
+    }
+
+    /**
+     * Take in what another instance sharing the state file recorded: per dump, the newer entry
+     * wins, so a dump it sent stays sent.
+     */
+    private async merge(): Promise<void> {
+        const disk = await this.readState();
+        if (!disk) {
             return;
+        }
+        for (const [id, report] of Object.entries(disk.reports)) {
+            const mine = this.state.reports[id];
+            if (!this.pruned.has(id) && (!mine || report.at > mine.at)) {
+                this.state.reports[id] = report;
+            }
+        }
+        if (
+            disk.lastAttemptAt !== undefined &&
+            (this.state.lastAttemptAt === undefined ||
+                disk.lastAttemptAt > this.state.lastAttemptAt)
+        ) {
+            this.state.lastAttemptAt = disk.lastAttemptAt;
         }
     }
 
@@ -518,6 +620,7 @@ export class NativeUploader {
         for (const [id, report] of Object.entries(this.state.reports)) {
             if (!present.has(id) && this.now() - report.at > NATIVE_UPLOAD_LIMITS.maxAgeMs) {
                 delete this.state.reports[id];
+                this.pruned.add(id);
                 changed = true;
             }
         }
@@ -540,14 +643,28 @@ export class NativeUploader {
         return run;
     }
 
+    /** Merge with the file and write it back, under a lock other instances respect. */
     private async write(): Promise<void> {
         const temporary = `${this.deps.statePath}.${process.pid}.tmp`;
+        let release: (() => Promise<void>) | null = null;
         try {
-            await fs.mkdir(dirname(this.deps.statePath), { recursive: true });
+            for (let waited = 0; waited < 2_000 && !release; waited += 50) {
+                release = await tryLock(
+                    `${this.deps.statePath}.lock`,
+                    NATIVE_UPLOAD_LIMITS.stateLockStaleMs,
+                );
+                if (!release) {
+                    await new Promise((resolve) => setTimeout(resolve, 50));
+                }
+            }
+            // Still locked after 2 s: write anyway rather than lose this run's marks.
+            await this.merge();
             await fs.writeFile(temporary, JSON.stringify(this.state));
             await fs.rename(temporary, this.deps.statePath);
         } catch (error) {
             this.deps.logger.warn('cannot record which crash dumps were sent', error);
+        } finally {
+            await release?.();
         }
     }
 }

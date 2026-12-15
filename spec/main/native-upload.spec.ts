@@ -362,6 +362,41 @@ describe('NativeUploader', () => {
         expect(test.state().reports[uuid(2)].status).toBe('skipped');
     });
 
+    it('retries a request timeout (HTTP 408) instead of dropping the dump', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        test.responses.push(408, 200);
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+        expect(test.state().reports[uuid(1)].status).toBe('sent');
+    });
+
+    it('sends a dump once when two instances share the crash database', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        test.addDump(2, 120_000);
+        const [first, second] = [test.uploader(), test.uploader()];
+        await Promise.all([first.uploadEarlierDumps(), second.uploadEarlierDumps()]);
+        // The second read the state before the first sent anything; it must not undo that.
+        const third = test.uploader();
+        await first.uploadEarlierDumps();
+        await second.uploadEarlierDumps();
+        await third.uploadEarlierDumps();
+        expect(test.posted.map((post) => post.files.upload_file_minidump).sort()).toEqual([
+            `${uuid(1)}.dmp`,
+            `${uuid(2)}.dmp`,
+        ]);
+        expect(test.state().reports[uuid(1)].status).toBe('sent');
+        expect(test.state().reports[uuid(2)].status).toBe('sent');
+    });
+
+    it('takes over a claim left by a process that is gone', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        mkdirSync(join(test.root, 'native-upload-claims'), { recursive: true });
+        writeFileSync(join(test.root, 'native-upload-claims', uuid(1)), '2147483646');
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+    });
+
     it('sends the dump of a process that just went away with the current recording', async () => {
         const test = setup();
         test.addDump(1, 60_000);
