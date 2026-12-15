@@ -1,4 +1,5 @@
 import type { BugSplatAttachment } from 'bugsplat';
+import { randomUUID } from 'node:crypto';
 import { promises as fs, watch as watchFiles, type FSWatcher } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -28,6 +29,10 @@ export const NATIVE_UPLOAD_LIMITS = {
     rateLimitIntervalMs: 60 * 60 * 1000,
     /** Wait after the app is ready before sending dumps from earlier runs. */
     startupDelayMs: 3_000,
+    /** A claim on a dump older than this was left by a process that died while sending it. */
+    claimStaleMs: 10 * 60 * 1000,
+    /** A lock on the state file older than this was left by a process that died while saving. */
+    stateLockStaleMs: 10_000,
 } as const;
 
 /** Crashpad keeps reports here (`new/` holds dumps still being written). */
@@ -71,6 +76,95 @@ export interface NativeUploaderDeps {
 }
 
 const gzipAsync = promisify(gzip);
+
+/** A recovery lock left this long was left by a process that died while taking over a lock. */
+const RECOVERY_STALE_MS = 10_000;
+
+function running(pid: number): boolean {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'EPERM';
+    }
+}
+
+/** Whether the lock at `path` was left by a process that is gone, or longer than `staleMs` ago. */
+async function isStale(path: string, staleMs: number): Promise<boolean> {
+    const stat = await fs.stat(path).catch(() => null);
+    if (!stat) {
+        return true;
+    }
+    const owner = Number((await fs.readFile(path, 'utf8').catch(() => '')).split(' ')[0]);
+    const alive = !Number.isInteger(owner) || owner <= 0 || running(owner);
+    return !alive || Date.now() - stat.mtimeMs >= staleMs;
+}
+
+/** Create `path` holding `token`, unless it exists. */
+async function create(path: string, token: string): Promise<boolean> {
+    try {
+        await fs.writeFile(path, token, { flag: 'wx' });
+        return true;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+            return false;
+        }
+        throw error;
+    }
+}
+
+/** Remove `path` if it still holds `token`, so a lock someone else took over is left alone. */
+async function removeOwn(path: string, token: string): Promise<void> {
+    if ((await fs.readFile(path, 'utf8').catch(() => null)) === token) {
+        await fs.rm(path, { force: true }).catch(() => undefined);
+    }
+}
+
+/**
+ * Create `path` exclusively, so only one process (another instance of the app may share the
+ * crash database) holds it. One left by a process that is gone, or longer than `staleMs` ago,
+ * is taken over. Resolves a function that releases it, or null when someone else holds it.
+ */
+async function tryLock(path: string, staleMs: number): Promise<(() => Promise<void>) | null> {
+    await fs.mkdir(dirname(path), { recursive: true });
+    const token = `${process.pid} ${randomUUID()}`;
+    const release = () => removeOwn(path, token);
+    if (await create(path, token)) {
+        return release;
+    }
+    if (!(await isStale(path, staleMs))) {
+        return null;
+    }
+    // One process at a time takes over a stale lock, and checks again first: another may
+    // already have replaced it with a live one.
+    const recovery = `${path}.recovery`;
+    if (!(await create(recovery, token))) {
+        if (await isStale(recovery, RECOVERY_STALE_MS)) {
+            await fs.rm(recovery, { force: true }).catch(() => undefined);
+        }
+        return null;
+    }
+    try {
+        if (!(await isStale(path, staleMs))) {
+            return null;
+        }
+        await fs.rm(path, { force: true });
+        return (await create(path, token)) ? release : null;
+    } finally {
+        await removeOwn(recovery, token);
+    }
+}
+
+function parseState(text: string): UploadState | null {
+    try {
+        const parsed = JSON.parse(text) as UploadState;
+        return parsed?.version === 1 && parsed.reports && typeof parsed.reports === 'object'
+            ? parsed
+            : null;
+    } catch {
+        return null;
+    }
+}
 
 export async function listDumps(databasePath: string): Promise<Dump[]> {
     const dumps = new Map<string, Dump>();
@@ -141,6 +235,8 @@ export class NativeUploader {
     private loaded: Promise<void>;
     private readonly busy = new Set<string>();
     private readonly attempted = new Set<string>();
+    /** Entries pruned this run: never brought back from another instance's copy. */
+    private readonly pruned = new Set<string>();
     private chain: Promise<unknown> = Promise.resolve();
     private saving: Promise<void> = Promise.resolve();
     private prepared: Promise<void> = Promise.resolve();
@@ -348,24 +444,40 @@ export class NativeUploader {
         return join(this.replayRoot, id);
     }
 
-    /** Store a dump's recording once; later calls keep the first one. */
+    /** Where recordings are written before they are moved into place. */
+    private get replayStaging(): string {
+        return `${this.replayRoot}.tmp`;
+    }
+
+    /**
+     * Store a dump's recording once; later calls keep the first one. It is written whole to a
+     * directory of its own and then renamed into place, so another instance sharing the crash
+     * database never mixes its files with this one's: the first rename wins.
+     */
     private async keepReplay(id: string, recording: readonly BugSplatAttachment[]): Promise<void> {
         if (await this.keptReplay(id)) {
             return;
         }
-        const directory = this.replayDirectory(id);
+        const staging = join(this.replayStaging, `${id}.${process.pid}-${randomUUID()}`);
         try {
-            await fs.mkdir(directory, { recursive: true });
+            await fs.mkdir(staging, { recursive: true });
             for (const [index, attachment] of recording.entries()) {
-                await fs.writeFile(join(directory, String(index)), attachment.data as Uint8Array);
+                await fs.writeFile(join(staging, String(index)), attachment.data as Uint8Array);
             }
-            // Written last: a directory without it is incomplete and is ignored.
             await fs.writeFile(
-                join(directory, 'files.json'),
+                join(staging, 'files.json'),
                 JSON.stringify(recording.map((attachment) => attachment.filename)),
             );
+            await fs.mkdir(this.replayRoot, { recursive: true });
+            await fs.rename(staging, this.replayDirectory(id)).catch(async (error: unknown) => {
+                if (!(await this.keptReplay(id))) {
+                    throw error;
+                }
+            });
         } catch (error) {
             this.deps.logger.warn(`cannot keep the recording for crash dump ${id}`, error);
+        } finally {
+            await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
         }
     }
 
@@ -406,10 +518,28 @@ export class NativeUploader {
         return run.finally(() => this.busy.delete(dump.id));
     }
 
+    /** Upload a dump unless another instance is sending it or already has. */
     private async upload(dump: Dump): Promise<boolean> {
         if (!this.isPending(dump.id)) {
             return false;
         }
+        const release = await tryLock(
+            join(dirname(this.deps.statePath), 'native-upload-claims', dump.id),
+            NATIVE_UPLOAD_LIMITS.claimStaleMs,
+        ).catch(() => null);
+        if (!release) {
+            return false;
+        }
+        try {
+            // Another instance may have sent it since this one read the state.
+            await this.merge();
+            return this.isPending(dump.id) ? await this.send(dump) : false;
+        } finally {
+            await release();
+        }
+    }
+
+    private async send(dump: Dump): Promise<boolean> {
         const data = await fs.readFile(dump.path).catch(() => null);
         const info = data ? readMinidumpUploadInfo(new Uint8Array(data)) : null;
         if (!data || !info) {
@@ -466,7 +596,13 @@ export class NativeUploader {
                     await this.mark(dump.id, 'sent', runs);
                     return true;
                 }
-                if (response.status >= 400 && response.status < 500 && response.status !== 429) {
+                // 408 and 429 are transient: retry them like a server error.
+                if (
+                    response.status >= 400 &&
+                    response.status < 500 &&
+                    response.status !== 408 &&
+                    response.status !== 429
+                ) {
                     this.deps.logger.warn(
                         `the crash dump ${dump.id} was rejected (HTTP ${response.status}); it will not be sent again`,
                     );
@@ -504,15 +640,40 @@ export class NativeUploader {
     }
 
     private async load(): Promise<void> {
-        try {
-            const parsed = JSON.parse(
-                await fs.readFile(this.deps.statePath, 'utf8'),
-            ) as UploadState;
-            if (parsed?.version === 1 && parsed.reports && typeof parsed.reports === 'object') {
-                this.state = parsed;
-            }
-        } catch {
+        const parsed = await this.readState();
+        if (parsed) {
+            this.state = parsed;
+        }
+    }
+
+    private readState(): Promise<UploadState | null> {
+        return fs
+            .readFile(this.deps.statePath, 'utf8')
+            .then(parseState)
+            .catch(() => null);
+    }
+
+    /**
+     * Take in what another instance sharing the state file recorded: per dump, the newer entry
+     * wins, so a dump it sent stays sent.
+     */
+    private async merge(): Promise<void> {
+        const disk = await this.readState();
+        if (!disk) {
             return;
+        }
+        for (const [id, report] of Object.entries(disk.reports)) {
+            const mine = this.state.reports[id];
+            if (!this.pruned.has(id) && (!mine || report.at > mine.at)) {
+                this.state.reports[id] = report;
+            }
+        }
+        if (
+            disk.lastAttemptAt !== undefined &&
+            (this.state.lastAttemptAt === undefined ||
+                disk.lastAttemptAt > this.state.lastAttemptAt)
+        ) {
+            this.state.lastAttemptAt = disk.lastAttemptAt;
         }
     }
 
@@ -530,11 +691,20 @@ export class NativeUploader {
         for (const [id, report] of Object.entries(this.state.reports)) {
             if (!present.has(id) && this.now() - report.at > NATIVE_UPLOAD_LIMITS.maxAgeMs) {
                 delete this.state.reports[id];
+                this.pruned.add(id);
                 changed = true;
             }
         }
         if (changed) {
             await this.save();
+        }
+        // Staging directories a process left when it died while writing them.
+        for (const name of await fs.readdir(this.replayStaging).catch(() => [] as string[])) {
+            const path = join(this.replayStaging, name);
+            const stat = await fs.stat(path).catch(() => null);
+            if (stat && Date.now() - stat.mtimeMs > NATIVE_UPLOAD_LIMITS.claimStaleMs) {
+                await fs.rm(path, { recursive: true, force: true }).catch(() => undefined);
+            }
         }
         const kept = await fs.readdir(this.replayRoot).catch(() => [] as string[]);
         for (const id of kept) {
@@ -552,14 +722,27 @@ export class NativeUploader {
         return run;
     }
 
+    /** Merge with the file and write it back, under a lock other instances respect. */
     private async write(): Promise<void> {
         const temporary = `${this.deps.statePath}.${process.pid}.tmp`;
+        let release: (() => Promise<void>) | null = null;
         try {
-            await fs.mkdir(dirname(this.deps.statePath), { recursive: true });
+            // Never write unlocked: a lock its holder abandoned is taken over once stale.
+            while (
+                !(release = await tryLock(
+                    `${this.deps.statePath}.lock`,
+                    NATIVE_UPLOAD_LIMITS.stateLockStaleMs,
+                ))
+            ) {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            await this.merge();
             await fs.writeFile(temporary, JSON.stringify(this.state));
             await fs.rename(temporary, this.deps.statePath);
         } catch (error) {
             this.deps.logger.warn('cannot record which crash dumps were sent', error);
+        } finally {
+            await release?.();
         }
     }
 }

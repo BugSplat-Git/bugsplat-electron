@@ -3,11 +3,12 @@ import {
     mkdirSync,
     mkdtempSync,
     readFileSync,
+    readdirSync,
     utimesSync,
     writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 import { readMinidumpUploadInfo } from '../../src/main/minidump';
@@ -416,6 +417,71 @@ describe('NativeUploader', () => {
         expect(test.state().reports[uuid(2)].status).toBe('skipped');
     });
 
+    it('retries a request timeout (HTTP 408) instead of dropping the dump', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        test.responses.push(408, 200);
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+        expect(test.state().reports[uuid(1)].status).toBe('sent');
+    });
+
+    it('sends a dump once when two instances share the crash database', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        test.addDump(2, 120_000);
+        const [first, second] = [test.uploader(), test.uploader()];
+        await Promise.all([first.uploadEarlierDumps(), second.uploadEarlierDumps()]);
+        // The second read the state before the first sent anything; it must not undo that.
+        const third = test.uploader();
+        await first.uploadEarlierDumps();
+        await second.uploadEarlierDumps();
+        await third.uploadEarlierDumps();
+        expect(test.posted.map((post) => post.files.upload_file_minidump).sort()).toEqual([
+            `${uuid(1)}.dmp`,
+            `${uuid(2)}.dmp`,
+        ]);
+        expect(test.state().reports[uuid(1)].status).toBe('sent');
+        expect(test.state().reports[uuid(2)].status).toBe('sent');
+    });
+
+    it('leaves a dump to the live instance that claimed it, and its claim in place', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        const claim = join(test.root, 'native-upload-claims', uuid(1));
+        mkdirSync(dirname(claim), { recursive: true });
+        writeFileSync(claim, `${process.pid} another-instance`);
+        expect(await test.uploader().uploadEarlierDumps()).toBe(0);
+        expect(test.posted).toHaveLength(0);
+        expect(readFileSync(claim, 'utf8')).toBe(`${process.pid} another-instance`);
+    });
+
+    it('keeps one whole recording per dump when two instances keep it at once', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        test.writePrevious(70_000);
+        await Promise.all([
+            test.uploader().keepEarlierReplays(),
+            test.uploader().keepEarlierReplays(),
+        ]);
+        const kept = join(test.root, 'native-upload-replays', uuid(1));
+        expect(JSON.parse(readFileSync(join(kept, 'files.json'), 'utf8'))).toEqual([
+            REPLAY_MANIFEST,
+            SEGMENT_FILES[0],
+        ]);
+        expect(readdirSync(join(test.root, 'native-upload-replays.tmp'))).toEqual([]);
+        expect(test.logger.warn).not.toHaveBeenCalled();
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+        expect(test.posted[0].files[SEGMENT_FILES[0]]).toBe(PREVIOUS_SEGMENT);
+    });
+
+    it('takes over a claim left by a process that is gone', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        mkdirSync(join(test.root, 'native-upload-claims'), { recursive: true });
+        writeFileSync(join(test.root, 'native-upload-claims', uuid(1)), '2147483646');
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+    });
+
     it('sends the dump of a process that just went away with the current recording', async () => {
         const test = setup();
         test.addDump(1, 60_000);
@@ -498,11 +564,8 @@ describe('usesSdkNativeUpload', () => {
     const resolve = (options: Parameters<typeof resolveOptions>[0]) =>
         resolveOptions(options, { appName: 'a', appVersion: '1' });
 
-    it('is on for breadcrumbs alone only when asked, and says which files dumps carry', () => {
-        const crumbsOnly = resolve({
-            database: 'fred',
-            breadcrumbs: { attachToNativeCrashes: true },
-        });
+    it('is on whenever breadcrumbs or replay is on, and says which files dumps carry', () => {
+        const crumbsOnly = resolve({ database: 'fred' });
         expect(usesSdkNativeUpload(crumbsOnly)).toBe(true);
         expect(breadcrumbsOnNativeCrashes(crumbsOnly)).toBe(true);
         expect(replayOnNativeCrashes(crumbsOnly)).toBe(false);
@@ -511,40 +574,25 @@ describe('usesSdkNativeUpload', () => {
         expect(breadcrumbsOnNativeCrashes(replay)).toBe(true);
         expect(replayOnNativeCrashes(replay)).toBe(true);
 
-        const replayWithoutCrumbs = resolve({
-            database: 'fred',
-            replay: true,
-            breadcrumbs: { attachToNativeCrashes: false },
-        });
+        const replayWithoutCrumbs = resolve({ database: 'fred', replay: true, breadcrumbs: false });
         expect(usesSdkNativeUpload(replayWithoutCrumbs)).toBe(true);
         expect(breadcrumbsOnNativeCrashes(replayWithoutCrumbs)).toBe(false);
+        expect(replayOnNativeCrashes(replayWithoutCrumbs)).toBe(true);
 
-        const crumbsWithoutReplay = resolve({
-            database: 'fred',
-            replay: { attachToNativeCrashes: false },
-            breadcrumbs: { attachToNativeCrashes: true },
-        });
-        expect(usesSdkNativeUpload(crumbsWithoutReplay)).toBe(true);
-        expect(replayOnNativeCrashes(crumbsWithoutReplay)).toBe(false);
-
+        expect(usesSdkNativeUpload(resolve({ database: 'fred', breadcrumbs: false }))).toBe(false);
         expect(
-            usesSdkNativeUpload(
-                resolve({
-                    database: 'fred',
-                    breadcrumbs: { enabled: false, attachToNativeCrashes: true },
-                }),
-            ),
+            usesSdkNativeUpload(resolve({ database: 'fred', breadcrumbs: { enabled: false } })),
         ).toBe(false);
     });
 
     const uses = (options: Parameters<typeof resolveOptions>[0]) =>
         usesSdkNativeUpload(resolveOptions(options, { appName: 'a', appVersion: '1' }));
 
-    it('is on only with replay, native reporting and uploads all on', () => {
+    it('is on only with replay or breadcrumbs, native reporting and uploads all on', () => {
         expect(uses({ database: 'fred', replay: true })).toBe(true);
-        expect(uses({ database: 'fred' })).toBe(false);
-        expect(uses({ database: 'fred', replay: false })).toBe(false);
-        expect(uses({ database: 'fred', replay: { attachToNativeCrashes: false } })).toBe(false);
+        expect(uses({ database: 'fred', breadcrumbs: false })).toBe(false);
+        expect(uses({ database: 'fred', replay: false, breadcrumbs: false })).toBe(false);
+        expect(uses({ database: 'fred', replay: { maskAllInputs: false } })).toBe(true);
         expect(uses({ database: 'fred', replay: true, native: false })).toBe(false);
         expect(uses({ database: 'fred', replay: true, native: { uploadToServer: false } })).toBe(
             false,

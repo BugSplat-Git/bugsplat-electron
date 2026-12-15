@@ -61,18 +61,9 @@ const bugsplat = init({
     experimentalMainProcessHangs: true,
     // Attach the last 15 to 30 seconds of the focused window, recorded with rrweb. Inputs are
     // masked by default; the identity form is masked further with maskTextClass.
-    replay:
-        process.env.BUGSPLAT_REPLAY === '0'
-            ? false
-            : {
-                  maskTextClass: 'bugsplat-mask',
-                  attachToNativeCrashes: process.env.BUGSPLAT_E2E_NATIVE_DIRECT !== '1',
-              },
-    // Breadcrumbs are on by default and go with every report the SDK sends. Native crashes carry
-    // them whenever the SDK sends the dumps itself, as it does with replay on.
-    breadcrumbs: {
-        attachToNativeCrashes: process.env.BUGSPLAT_E2E_BREADCRUMBS_NATIVE === '1' || undefined,
-    },
+    replay: process.env.BUGSPLAT_REPLAY === '0' ? false : { maskTextClass: 'bugsplat-mask' },
+    // Breadcrumbs are on by default and go with every report, native crashes included.
+    breadcrumbs: process.env.BUGSPLAT_BREADCRUMBS !== '0',
     // e2e: prove main-process hang reports go through beforePost when one is set.
     beforePost:
         process.env.BUGSPLAT_E2E_BEFORE_POST === '1'

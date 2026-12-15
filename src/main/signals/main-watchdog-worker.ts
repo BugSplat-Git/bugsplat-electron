@@ -136,7 +136,9 @@ async function postFromWorker(report: MainHangReport): Promise<void> {
         },
         undefined,
         [
-            ...(config.replayDirectory ? await readReplayDirectory(config.replayDirectory) : []),
+            ...(config.replayDirectory
+                ? await readReplayDirectory(config.replayDirectory, { runId: config.replayRunId })
+                : []),
             ...(config.breadcrumbsDirectory
                 ? await readBreadcrumbDirectory(config.breadcrumbsDirectory)
                 : []),
@@ -194,6 +196,7 @@ function writePendingHang(report: MainHangReport): void {
             application: config.application,
             version: config.version,
             identity,
+            replayRunId: config.replayRunId,
         }),
     );
     renameSync(temporary, config.pendingPath);

@@ -66,14 +66,15 @@ export const PENDING_REPLAY_WINDOW_MS = 120_000;
 
 /**
  * At the next launch, the recording the hung run left (moved aside by replay at
- * `init()`), if it was last written shortly before the pending file.
+ * `init()`), if that run wrote it and it was last written shortly before the pending file.
  */
 async function previousRunReplay(
     client: BugSplatElectron,
     claim: string,
+    runId: string | undefined,
 ): Promise<BugSplatAttachment[]> {
     const previous = client.replay?.previousDirectory;
-    if (!previous) {
+    if (!previous || !runId) {
         return [];
     }
     const written = (await fs.stat(claim).catch(() => null))?.mtimeMs;
@@ -82,6 +83,7 @@ async function previousRunReplay(
     }
     return readReplayDirectory(previous, {
         newestBetween: [written - PENDING_REPLAY_WINDOW_MS, written + 5000],
+        runId,
     });
 }
 
@@ -144,7 +146,9 @@ export async function postPendingHang(
             }
             const { report, session } = pending;
             const replay =
-                postedFrom === 'next-launch' ? await previousRunReplay(client, claim) : undefined;
+                postedFrom === 'next-launch'
+                    ? await previousRunReplay(client, claim, session.replayRunId)
+                    : undefined;
             const breadcrumbs =
                 postedFrom === 'next-launch'
                     ? await previousRunBreadcrumbs(client, claim)
@@ -257,6 +261,7 @@ export function installMainUnresponsive(
         pendingPath: deps.pendingPath,
         replayDirectory: client.replay?.directory,
         breadcrumbsDirectory: client.breadcrumbs?.directory,
+        replayRunId: client.replay?.runId,
     };
 
     let worker: WatchdogWorker;

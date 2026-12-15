@@ -7,6 +7,7 @@ import {
     type IpcMainInvokeEvent,
     type WebContents,
 } from 'electron';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Logger } from '../shared/logger';
@@ -56,6 +57,8 @@ function alive(contents: WebContents | null | undefined): contents is WebContent
  * begins a new segment with a full snapshot, so segments never mix windows.
  */
 export class ReplayController {
+    /** Written into the manifest; a hang report saved for the next launch carries it too. */
+    readonly runId: string = randomUUID();
     readonly writer: SegmentWriter;
     private active: WebContents | null = null;
     private readonly ready = new WeakSet<WebContents>();
@@ -74,8 +77,9 @@ export class ReplayController {
             maxSegmentBytes: options.maxSegmentBytes,
             sessionStartMs: sessionStartMs(),
             logger: deps.logger,
+            runId: this.runId,
         });
-        const { maxSegmentBytes: _cap, attachToNativeCrashes: _native, ...config } = options;
+        const { maxSegmentBytes: _cap, ...config } = options;
         this.config = config;
     }
 

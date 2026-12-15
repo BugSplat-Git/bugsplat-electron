@@ -146,12 +146,6 @@ export interface ReplayOptions {
     inlineImages?: boolean;
     /** Record fonts the page loads with the `FontFace` API. Default `true`. */
     collectFonts?: boolean;
-    /**
-     * Send native crash dumps with the recording. Default `true`: the SDK uploads the dumps in
-     * place of Crashpad, and a main-process crash arrives at the next launch. `false` keeps
-     * Crashpad's direct upload, and native crash reports carry no recording.
-     */
-    attachToNativeCrashes?: boolean;
 }
 
 export interface ResolvedReplayOptions {
@@ -165,7 +159,6 @@ export interface ResolvedReplayOptions {
     recordCanvas: boolean;
     inlineImages: boolean;
     collectFonts: boolean;
-    attachToNativeCrashes: boolean;
 }
 
 /** Automatic breadcrumbs and log lines, each on by default. */
@@ -209,20 +202,12 @@ export interface BreadcrumbsOptions {
     logLevel?: BreadcrumbLevel;
     /** Change a breadcrumb or log line, or return `null` to drop it. An entry is dropped if this throws. */
     beforeAdd?: BeforeAddBreadcrumb;
-    /**
-     * Send breadcrumbs with native crash dumps. By default they go with the dumps whenever the
-     * SDK sends them, which replay turns on. `true` has the SDK send dumps even with
-     * replay off, so a main-process crash arrives at the next launch. `false` never
-     * attaches them to dumps.
-     */
-    attachToNativeCrashes?: boolean;
 }
 
 export interface ResolvedBreadcrumbOptions {
     automatic: Required<AutomaticBreadcrumbs>;
     logLevel: BreadcrumbLevel;
     beforeAdd?: BeforeAddBreadcrumb;
-    attachToNativeCrashes?: boolean;
 }
 
 export interface BugSplatElectronOptions {
@@ -385,7 +370,6 @@ export function resolveReplay(
         recordCanvas: options.recordCanvas === true,
         inlineImages: options.inlineImages !== false,
         collectFonts: options.collectFonts !== false,
-        attachToNativeCrashes: options.attachToNativeCrashes !== false,
     };
 }
 
@@ -413,43 +397,30 @@ export function resolveBreadcrumbs(
         },
         logLevel: isBreadcrumbLevel(options.logLevel) ? options.logLevel : 'warning',
         beforeAdd: typeof options.beforeAdd === 'function' ? options.beforeAdd : undefined,
-        attachToNativeCrashes:
-            typeof options.attachToNativeCrashes === 'boolean'
-                ? options.attachToNativeCrashes
-                : undefined,
     };
 }
 
 /**
- * Whether the SDK uploads native crash dumps itself, with the files they carry: the session
- * replay recording (`replay.attachToNativeCrashes`, on by default with replay)
- * or breadcrumbs (`breadcrumbs.attachToNativeCrashes: true`).
+ * Whether the SDK uploads native crash dumps itself, with the replay recording and breadcrumbs.
+ * It does whenever either is on: Electron's crashReporter can't attach files to a minidump.
  */
 export function usesSdkNativeUpload(options: ResolvedOptions): boolean {
     return (
         !!options.database &&
         options.native !== false &&
         options.native.uploadToServer &&
-        ((options.replay !== false && options.replay.attachToNativeCrashes) ||
-            (options.breadcrumbs !== false && options.breadcrumbs.attachToNativeCrashes === true))
+        (options.replay !== false || options.breadcrumbs !== false)
     );
 }
 
 /** Whether dumps the SDK uploads carry breadcrumbs. */
 export function breadcrumbsOnNativeCrashes(options: ResolvedOptions): boolean {
-    return (
-        usesSdkNativeUpload(options) &&
-        options.breadcrumbs !== false &&
-        options.breadcrumbs.attachToNativeCrashes !== false
-    );
+    return usesSdkNativeUpload(options) && options.breadcrumbs !== false;
 }
 
 /** Whether dumps the SDK uploads carry the replay recording. */
 export function replayOnNativeCrashes(options: ResolvedOptions): boolean {
-    return (
-        usesSdkNativeUpload(options) &&
-        options.replay !== false &&
-        options.replay.attachToNativeCrashes
+    return usesSdkNativeUpload(options) && options.replay !== false;
     );
 }
 

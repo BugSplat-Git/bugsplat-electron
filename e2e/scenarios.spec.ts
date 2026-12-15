@@ -489,8 +489,8 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         );
     }, 90_000);
 
-    it('replay: attachToNativeCrashes false leaves the upload to Crashpad', async () => {
-        launch('renderer-crash', { extraEnv: { BUGSPLAT_E2E_NATIVE_DIRECT: '1' } });
+    it('without replay or breadcrumbs, Crashpad uploads native crashes directly', async () => {
+        launch('renderer-crash', { extraEnv: { BUGSPLAT_REPLAY: '0', BUGSPLAT_BREADCRUMBS: '0' } });
         const crash = await crashpad.waitFor();
         expect(fromCrashpad(crash)).toBe(true);
         expect(Object.keys(crash.files)).toEqual(['upload_file_minidump']);
@@ -642,10 +642,8 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expect(Math.abs(last - Math.max(...times))).toBeLessThan(5_000);
     }, 90_000);
 
-    it('breadcrumbs: with replay off, dumps carry them when asked to', async () => {
-        launch('renderer-crash', {
-            extraEnv: { BUGSPLAT_REPLAY: '0', BUGSPLAT_E2E_BREADCRUMBS_NATIVE: '1' },
-        });
+    it('breadcrumbs: with replay off, dumps still carry them', async () => {
+        launch('renderer-crash', { extraEnv: { BUGSPLAT_REPLAY: '0' } });
         const crash = await crashpad.waitFor();
         expect(fromCrashpad(crash)).toBe(false);
         expect(crash.files[REPLAY_MANIFEST]).toBeUndefined();

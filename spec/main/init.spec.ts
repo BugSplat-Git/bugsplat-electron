@@ -57,18 +57,6 @@ describe('init', () => {
             expect(client.nativeUploader).toBeNull();
         });
 
-        it('leaves Crashpad uploading when attachToNativeCrashes is false', () => {
-            const client = init({
-                database: 'fred',
-                replay: { attachToNativeCrashes: false },
-                main: quiet,
-                logger: null,
-            });
-            expect(startOptions().uploadToServer).toBe(true);
-            expect(app.setPath).not.toHaveBeenCalled();
-            expect(client.nativeUploader).toBeNull();
-        });
-
         it('uploads nothing when native.uploadToServer is false', () => {
             const client = init({
                 database: 'fred',
@@ -99,10 +87,9 @@ describe('init', () => {
             expect(client.nativeUploader).not.toBeNull();
         });
 
-        it('uploads dumps itself with breadcrumbs alone when asked to', () => {
+        it('uploads dumps itself with breadcrumbs alone', () => {
             const client = init({
                 database: 'fred',
-                breadcrumbs: { attachToNativeCrashes: true },
                 main: quiet,
                 logger: null,
             });

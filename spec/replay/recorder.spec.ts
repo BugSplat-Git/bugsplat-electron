@@ -61,7 +61,12 @@ describe('replay recorder', () => {
         expect(record).toHaveBeenCalledTimes(1);
         expect(record.mock.calls[0][0]).toMatchObject({
             checkoutEveryNms: 15000,
-            maskInputOptions: expect.objectContaining({ text: true, password: true, hidden: true }),
+            maskInputOptions: expect.objectContaining({
+                text: true,
+                password: true,
+                hidden: true,
+                file: true,
+            }),
             blockClass: 'private',
             recordCanvas: false,
             inlineStylesheet: true,

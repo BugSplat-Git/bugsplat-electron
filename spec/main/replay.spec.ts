@@ -231,7 +231,6 @@ describe('resolveReplay', () => {
             recordCanvas: false,
             inlineImages: true,
             collectFonts: true,
-            attachToNativeCrashes: true,
         });
     });
 
@@ -423,6 +422,27 @@ describe('ReplayController', () => {
         expect(await second.attachments()).toEqual([]);
         expect((await readReplayDirectory(second.previousDirectory)).length).toBe(2);
     });
+
+    it("never attaches an earlier run's recording left in the directory", async () => {
+        const first = controller();
+        first.replay.prepareDirectory();
+        const a = fakeContents(1);
+        first.ready(a);
+        first.events(a, [meta(), full()]);
+        await first.replay.writer.flush();
+        // As if the directory could not be moved aside at launch.
+        const second = new ReplayController(first.replay.options, {
+            directory: first.replay.directory,
+            previousDirectory: first.replay.previousDirectory,
+            logger: logger(),
+            ipcMain: { handle: vi.fn(), on: vi.fn() } as never,
+            app: new EventEmitter() as never,
+            focused: () => null,
+            trust: () => true,
+        });
+        expect((await readReplayDirectory(second.directory)).length).toBe(2);
+        expect(await second.attachments()).toEqual([]);
+    });
 });
 
 describe('reports', () => {
@@ -525,7 +545,7 @@ describe("a hang report posted at the next launch carries the hung run's recordi
         },
     };
 
-    async function scenario(pendingOffsetMs: number) {
+    async function scenario(pendingOffsetMs: number, sameRun = true) {
         const test = createTestClient();
         const hung = controller();
         hung.replay.prepareDirectory();
@@ -536,7 +556,10 @@ describe("a hang report posted at the next launch carries the hung run's recordi
         const pendingPath = join(tempDir('bugsplat-hang-'), 'pending-main-hang.json');
         writeFileSync(
             pendingPath,
-            serializePendingHang(buildMainHangReport(9000, 'timeout', []), session),
+            serializePendingHang(buildMainHangReport(9000, 'timeout', []), {
+                ...session,
+                replayRunId: sameRun ? hung.replay.runId : 'another-run',
+            }),
         );
         const at = (Date.now() + pendingOffsetMs) / 1000;
         utimesSync(pendingPath, at, at);
@@ -562,5 +585,9 @@ describe("a hang report posted at the next launch carries the hung run's recordi
 
     it('attaches nothing when that recording stopped long before the hang was saved', async () => {
         expect(await scenario(24 * 3600 * 1000)).toEqual([]);
+    });
+
+    it('attaches nothing when another run recorded it', async () => {
+        expect(await scenario(5000, false)).toEqual([]);
     });
 });
