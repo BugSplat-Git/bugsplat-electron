@@ -93,11 +93,16 @@ export function defaultSteps(): InitStep[] {
                 }
                 if (runs.claim()) {
                     client.runs = runs;
-                    // A run that quits leaves nothing behind; one that crashes or is killed keeps
-                    // its directory for the next launch.
-                    app.on('quit', () => runs.end());
+                    // A run that quits leaves nothing behind, unless a child process's crash
+                    // is still waiting for its dump; one that crashes or is killed keeps its
+                    // directory for the next launch.
+                    app.on('quit', () => runs.end(client.nativeUploader?.preserving ?? false));
                 }
-                runs.sweep();
+                // With the SDK sending dumps, runs that are over are removed only once their
+                // recordings were kept for the dumps they left.
+                if (!(client.nativeStarted && usesSdkNativeUpload(options) && options.native)) {
+                    runs.sweep();
+                }
             },
         },
 
@@ -208,7 +213,10 @@ export function defaultSteps(): InitStep[] {
                 client.dumpsCarryReplay = !!replay;
                 client.dumpsCarryBreadcrumbs = !!breadcrumbs;
                 // Before anything waits on the network, so an early exit can't lose it.
-                void uploader.keepEarlierReplays().catch(() => undefined);
+                void uploader
+                    .keepEarlierReplays()
+                    .catch(() => undefined)
+                    .finally(() => runs?.sweep());
                 void app
                     .whenReady()
                     .then(() => {

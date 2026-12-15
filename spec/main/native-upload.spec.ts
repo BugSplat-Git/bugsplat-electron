@@ -634,6 +634,33 @@ describe('NativeUploader', () => {
         ]);
     });
 
+    it("reports that it is preserving while it waits for a gone process's dump", async () => {
+        const test = setup();
+        const uploader = test.uploader();
+        expect(uploader.preserving).toBe(false);
+        const gone = uploader.onProcessGone();
+        expect(uploader.preserving).toBe(true);
+        await gone;
+        expect(uploader.preserving).toBe(false);
+    });
+
+    it("keeps no empty recording, so a later pass can still keep the run's", async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        test.responses.push(
+            ...Array.from(
+                { length: NATIVE_UPLOAD_LIMITS.retryDelaysMs.length + 1 },
+                () => new Error('offline'),
+            ),
+        );
+        // The run's recording can't be read yet.
+        expect(await test.uploader().uploadEarlierDumps()).toBe(0);
+        expect(existsSync(join(test.root, 'native-upload-replays', uuid(1)))).toBe(false);
+        test.writeRun();
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+        expect(test.posted[0].files[SEGMENT_FILES[0]]).toBe(PREVIOUS_SEGMENT);
+    });
+
     it('takes over a claim left by a process that is gone', async () => {
         const test = setup();
         test.addDump(1, 60_000);

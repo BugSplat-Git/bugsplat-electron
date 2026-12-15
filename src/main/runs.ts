@@ -293,13 +293,18 @@ export class RunRegistry {
         });
     }
 
-    /** At a clean quit: unlock and remove this run's directory. Never throws. */
-    end(): void {
+    /**
+     * At a clean quit: unlock and remove this run's directory, or with `keep`, leave it for a
+     * later launch, as a run that crashed does. Never throws.
+     */
+    end(keep = false): void {
         const release = this.release;
         this.release = null;
         try {
             release?.();
-            rmSync(this.directory, { recursive: true, force: true });
+            if (!keep) {
+                rmSync(this.directory, { recursive: true, force: true });
+            }
         } catch (error) {
             this.options.logger.warn(`cannot remove ${this.directory}`, error);
         }
