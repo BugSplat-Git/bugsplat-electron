@@ -161,18 +161,24 @@ export function installNetworkBreadcrumbs(
             // request and its breadcrumb agree. With fewer than two arguments, or a conversion
             // that throws, open() gets what it was given and reports the error itself.
             let call = args;
-            targets.delete(this);
+            let target: { method: string; url: string } | undefined;
             if (args.length >= 2) {
                 try {
                     const method = `${args[0] as string}`;
                     const url = `${args[1] as string}`;
                     call = [method, url, ...args.slice(2)];
-                    targets.set(this, { method, url: absolute(url) });
+                    target = { method, url: absolute(url) };
                 } catch {
                     call = args;
                 }
             }
-            return (open as (...a: unknown[]) => void).apply(this, call);
+            (open as (...a: unknown[]) => void).apply(this, call);
+            // Only once open() succeeded: one that throws leaves the earlier request in place.
+            if (target) {
+                targets.set(this, target);
+            } else {
+                targets.delete(this);
+            }
         });
         swap(prototype, 'send', function (this: XMLHttpRequest, ...args: unknown[]): void {
             try {

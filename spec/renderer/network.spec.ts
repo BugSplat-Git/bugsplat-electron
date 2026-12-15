@@ -214,6 +214,50 @@ describe('installNetworkBreadcrumbs', () => {
         ]);
     });
 
+    it('records a URL-like object with a url property by what fetch uses, its string', async () => {
+        const scope = fakeScope();
+        const record = vi.fn();
+        installNetworkBreadcrumbs(scope as never, record);
+        const input = {
+            url: 'https://wrong.test/other',
+            method: 'POST',
+            toString: () => 'https://api.test/missing',
+        };
+        await scope.fetch(input);
+        expect(record.mock.calls.map(([crumb]) => crumb.message)).toEqual([
+            'Request failed: GET https://api.test/missing',
+        ]);
+    });
+
+    it('ignores internal schemes whatever their case', async () => {
+        const scope = fakeScope();
+        const record = vi.fn();
+        installNetworkBreadcrumbs(scope as never, record);
+        await scope.fetch('DATA:text/plain,missing-secret');
+        expect(record).not.toHaveBeenCalled();
+    });
+
+    it('keeps the earlier request when open() throws', () => {
+        const scope = fakeScope();
+        const { open } = scope.XMLHttpRequest.prototype;
+        scope.XMLHttpRequest.prototype.open = function (method: string, url: string) {
+            if (method === 'CONNECT') {
+                throw new DOMException('not allowed', 'SecurityError');
+            }
+            open.call(this, method, url);
+        };
+        const record = vi.fn();
+        installNetworkBreadcrumbs(scope as never, record);
+        const xhr = new scope.XMLHttpRequest();
+        xhr.open('GET', 'https://api.test/a');
+        expect(() => xhr.open('CONNECT', 'https://api.test/b')).toThrow('not allowed');
+        xhr.send();
+        xhr.finish(500);
+        expect(record.mock.calls.map(([crumb]) => crumb.message)).toEqual([
+            'Request failed: GET https://api.test/a',
+        ]);
+    });
+
     it('passes a URL-like argument whose url getter throws on to fetch unchanged', async () => {
         const scope = fakeScope();
         installNetworkBreadcrumbs(scope as never, vi.fn());

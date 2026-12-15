@@ -303,6 +303,10 @@ export function installBreadcrumbSources(
     };
 
     const onConsoleMessage = (contents: WebContents, args: unknown[]): void => {
+        // Pages tracked before disposal keep this listener; it records nothing once stopped.
+        if (stopped) {
+            return;
+        }
         const [event] = args as [Record<string, unknown> | undefined];
         // Electron 35+ puts the frame on the event; older releases only name the page.
         if (!trusted(contents, event?.frame ?? safe(() => contents.mainFrame))) {

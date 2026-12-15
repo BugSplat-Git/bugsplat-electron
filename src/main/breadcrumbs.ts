@@ -143,9 +143,24 @@ export class BreadcrumbRecorder {
         return capAndOrder([...this.lanes.breadcrumb, ...this.lanes.log]);
     }
 
-    /** `bugsplat-breadcrumbs.ndjson`, or nothing when there are no entries. */
-    attachments(): BugSplatAttachment[] {
-        return breadcrumbsAttachment(this.session, this.entries());
+    /**
+     * `bugsplat-breadcrumbs.ndjson`, or nothing when there are no entries. With `untilWallMs`
+     * (Unix ms, such as a dump's time), only entries that started by then, and a repeat folded
+     * past it counted once at its first occurrence.
+     */
+    attachments(untilWallMs?: number): BugSplatAttachment[] {
+        let entries = this.entries();
+        if (untilWallMs !== undefined) {
+            const until = untilWallMs - (this.wallNow() - this.now());
+            entries = entries
+                .filter((entry) => entry.timeMs <= until)
+                .map((entry) =>
+                    entry.lastTimeMs <= until
+                        ? entry
+                        : { ...entry, lastTimeMs: entry.timeMs, repeat: 1 },
+                );
+        }
+        return breadcrumbsAttachment(this.session, entries);
     }
 
     flush(): Promise<void> {

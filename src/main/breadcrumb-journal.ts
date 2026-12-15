@@ -12,6 +12,8 @@ export const BREADCRUMBS_FILE = 'bugsplat-breadcrumbs.ndjson';
 export const JOURNAL_FILES = ['breadcrumbs-0.ndjson', 'breadcrumbs-1.ndjson'] as const;
 
 const JOURNAL_FORMAT = 'bugsplat-breadcrumbs-journal';
+/** Batches queued for the disk at most; past this the journal catches up with a snapshot. */
+const MAX_QUEUED_WRITES = 32;
 
 export interface BreadcrumbEntry extends FittedBreadcrumb {
     kind: 'breadcrumb' | 'log';
@@ -139,6 +141,10 @@ export class BreadcrumbJournal {
     private lines = 0;
     private pending: string[] = [];
     private scheduled = false;
+    /** Writes queued and not finished yet. */
+    private queued = 0;
+    /** Lines were dropped from the queue; a snapshot is written once it is empty. */
+    private behind = false;
     private chain: Promise<void> = Promise.resolve();
     private readonly maxLines: number;
 
@@ -156,23 +162,59 @@ export class BreadcrumbJournal {
     }
 
     write(entry: BreadcrumbEntry): void {
-        const line: JournalLine = { ...entry, ...this.clock() };
-        this.pending.push(`${JSON.stringify(line)}\n`);
+        if (!this.behind) {
+            const line: JournalLine = { ...entry, ...this.clock() };
+            this.pending.push(`${JSON.stringify(line)}\n`);
+            // More than a file holds before the next drain: a snapshot replaces them.
+            if (this.pending.length > this.maxLines) {
+                this.fallBehind();
+            }
+        }
+        this.schedule();
+    }
+
+    /** Resolves once everything written so far is on disk. */
+    async flush(): Promise<void> {
+        this.drain();
+        for (;;) {
+            const chain = this.chain;
+            await chain;
+            if (chain === this.chain && !this.behind) {
+                return;
+            }
+        }
+    }
+
+    private schedule(): void {
         if (!this.scheduled) {
             this.scheduled = true;
             setImmediate(() => this.drain());
         }
     }
 
-    /** Resolves once everything written so far is on disk. */
-    flush(): Promise<void> {
-        this.drain();
-        return this.chain;
+    /**
+     * Stop queueing lines when the disk can't keep up: everything is kept in memory (within the
+     * caps), and once the queued writes are done a snapshot of it starts a new file.
+     */
+    private fallBehind(): void {
+        this.behind = true;
+        this.pending = [];
     }
 
     private drain(): void {
         this.scheduled = false;
+        if (this.behind) {
+            if (this.queued === 0) {
+                this.behind = false;
+                this.rotate();
+            }
+            return;
+        }
         if (!this.pending.length) {
+            return;
+        }
+        if (this.queued >= MAX_QUEUED_WRITES) {
+            this.fallBehind();
             return;
         }
         if (this.lines + this.pending.length > this.maxLines) {
@@ -219,11 +261,18 @@ export class BreadcrumbJournal {
     }
 
     private enqueue(task: () => Promise<void>): void {
+        this.queued += 1;
         this.chain = this.chain
             .then(task)
             .catch((error: unknown) =>
                 this.options.logger.warn('breadcrumbs: cannot write to disk', error),
-            );
+            )
+            .finally(() => {
+                this.queued -= 1;
+                if (this.behind && this.queued === 0) {
+                    this.drain();
+                }
+            });
     }
 }
 

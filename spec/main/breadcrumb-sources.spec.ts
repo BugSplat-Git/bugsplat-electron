@@ -230,6 +230,15 @@ describe('automatic breadcrumbs', () => {
         ]);
     });
 
+    it('stops recording console messages of pages it was tracking once disposed', () => {
+        const { app, entries, dispose } = setup();
+        const contents = fakeContents();
+        app.emit('web-contents-created', {}, contents);
+        dispose();
+        contents.emit('console-message', { level: 'error', message: 'after dispose' });
+        expect(entries()).toEqual([]);
+    });
+
     it('keeps console messages only from frames the trust policy accepts', () => {
         const trustFrame = vi.fn(({ senderFrame }: { senderFrame: unknown }) =>
             (senderFrame as { url: string }).url.startsWith('app://'),

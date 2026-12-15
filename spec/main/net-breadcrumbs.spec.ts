@@ -29,7 +29,7 @@ describe('wrapNet', () => {
         wrapNet(net, record);
         const ok = await net.fetch('https://api.test/a?token=1');
         expect(ok).toEqual({ status: 200, body: 'untouched' });
-        await net.fetch({ url: 'https://user:pw@api.test/broken?x=1', method: 'POST' });
+        await net.fetch(new Request('https://api.test/broken?x=1', { method: 'POST' }));
         await expect(net.fetch('https://api.test/refused')).rejects.toThrow('REFUSED');
         expect(original).toHaveBeenCalledTimes(3);
         expect(record.mock.calls.map(([crumb]) => crumb)).toEqual([

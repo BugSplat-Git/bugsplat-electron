@@ -186,9 +186,12 @@ export function defaultSteps(): InitStep[] {
                     rateLimit: options.native.rateLimit,
                     fetch: createFetch(options.transport),
                     logger,
-                    currentAttachments: async () => [
+                    currentAttachments: async (dump) => [
                         ...(replay ? await replay.attachments() : []),
-                        ...(breadcrumbs?.attachments() ?? []),
+                        // Only what happened by the crash, not while the dump settled.
+                        ...(breadcrumbs?.attachments(
+                            dump.mtimeMs + NATIVE_UPLOAD_LIMITS.settleMs,
+                        ) ?? []),
                     ],
                     runId: runs?.runId ?? currentRunId(),
                     isRunLive: (runId) => runs?.isLive(runId) ?? false,

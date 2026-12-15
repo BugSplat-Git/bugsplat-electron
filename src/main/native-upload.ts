@@ -70,8 +70,11 @@ export interface NativeUploaderDeps {
     rateLimit?: boolean;
     fetch: FetchLike;
     logger: Logger;
-    /** The files a dump this run wrote carries: the recording and breadcrumbs as they are now. */
-    currentAttachments: () => Promise<BugSplatAttachment[]>;
+    /**
+     * The files a dump this run wrote carries: the recording as it is now, and the breadcrumbs
+     * up to the dump.
+     */
+    currentAttachments: (dump: Dump) => Promise<BugSplatAttachment[]>;
     /** This run's id, which the dumps it writes carry in the `bugsplat.run` crash key. */
     runId: string;
     /** Whether another run is still going: its dumps are left to it. */
@@ -524,13 +527,10 @@ export class NativeUploader {
                     fresh.push(dump);
                 }
             }
-            if (!fresh.length) {
-                return;
-            }
-            const recording = await this.deps
-                .currentAttachments()
-                .catch(() => [] as BugSplatAttachment[]);
             for (const dump of fresh) {
+                const recording = await this.deps
+                    .currentAttachments(dump)
+                    .catch(() => [] as BugSplatAttachment[]);
                 await this.keepReplay(dump.id, recording);
             }
         });

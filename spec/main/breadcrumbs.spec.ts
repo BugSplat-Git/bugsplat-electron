@@ -216,6 +216,45 @@ describe('BreadcrumbRecorder', () => {
         ]);
     });
 
+    it('gives a dump only the entries up to its time, a later repeat counted once', () => {
+        const { crumbs, configure, tick, base } = recorder({}, undefined, () => 5_000);
+        configure();
+        crumbs.add('breadcrumb', 'before');
+        crumbs.add('breadcrumb', 'repeated');
+        const crashedAt = base + 500 + 5_000; // on the wall clock
+        tick(1000);
+        crumbs.add('breadcrumb', 'repeated');
+        tick(1000);
+        crumbs.add('breadcrumb', 'after');
+        const { entries } = read(crumbs.attachments(crashedAt));
+        expect(entries.map((e) => [e.message, e.repeat])).toEqual([
+            ['before', 1],
+            ['repeated', 1],
+        ]);
+        expect(read(crumbs.attachments()).entries).toHaveLength(3);
+    });
+
+    it('catches up with a snapshot instead of queueing a burst the disk cannot keep up with', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'bugsplat-breadcrumbs-'));
+        const directory = join(root, 'breadcrumbs');
+        const { crumbs, configure, tick } = recorder({}, directory);
+        configure();
+        // All in one turn: nothing drains in between.
+        for (let i = 0; i < 5000; i++) {
+            crumbs.add('breadcrumb', `burst ${i}`);
+            tick(1);
+        }
+        await crumbs.flush();
+        const lines = JOURNAL_FILES.map(
+            (file) =>
+                readFileSync(join(directory, file), 'utf8').split('\n').filter(Boolean).length,
+        );
+        expect(Math.max(...lines)).toBeLessThan(1600);
+        const { entries } = read(await readBreadcrumbDirectory(directory));
+        expect(entries).toHaveLength(128);
+        expect(entries.at(-1).message).toBe('burst 4999');
+    });
+
     it('keeps the journals of two concurrent instances apart', async () => {
         const root = mkdtempSync(join(tmpdir(), 'bugsplat-breadcrumbs-'));
         const first = recorder({}, join(root, 'runs', 'a', 'breadcrumbs'));

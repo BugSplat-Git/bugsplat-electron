@@ -22,7 +22,9 @@ export function requestBreadcrumb(
     outcome: RequestOutcome,
     api: string,
 ): RequestBreadcrumb | null {
-    if (IGNORED_SCHEMES.some((scheme) => url.startsWith(scheme))) {
+    // Schemes are case-insensitive: `DATA:` must not carry its payload into a breadcrumb.
+    const start = url.trimStart().slice(0, 24).toLowerCase();
+    if (IGNORED_SCHEMES.some((scheme) => start.startsWith(scheme))) {
         return null;
     }
     const message = `Request failed: ${(method || 'GET').toUpperCase()} ${urlWithoutQuery(url)}`;
@@ -67,6 +69,14 @@ export function fetchAborted(input: unknown, init: unknown): () => boolean {
     };
 }
 
+/** A genuine `Request` (of this realm or another), not an object that merely has a `url`. */
+function isRequest(input: object): boolean {
+    if (typeof Request === 'function' && input instanceof Request) {
+        return true;
+    }
+    return Object.prototype.toString.call(input) === '[object Request]';
+}
+
 /**
  * `fetch()` arguments with a URL-like first argument (a `URL` or any other object that is not a
  * `Request`) turned into its string once, so the request and its breadcrumb use the same
@@ -79,7 +89,7 @@ export function fetchArguments(args: unknown[]): unknown[] {
             args.length === 0 ||
             input === null ||
             (typeof input !== 'object' && typeof input !== 'function') ||
-            typeof (input as { url?: unknown }).url === 'string'
+            isRequest(input)
         ) {
             return args;
         }
