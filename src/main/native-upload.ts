@@ -1,4 +1,5 @@
 import type { BugSplatAttachment } from 'bugsplat';
+import { randomUUID } from 'node:crypto';
 import { promises as fs, watch as watchFiles, type FSWatcher } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -73,12 +74,46 @@ export interface NativeUploaderDeps {
 
 const gzipAsync = promisify(gzip);
 
+/** A recovery lock left this long was left by a process that died while taking over a lock. */
+const RECOVERY_STALE_MS = 10_000;
+
 function running(pid: number): boolean {
     try {
         process.kill(pid, 0);
         return true;
     } catch (error) {
         return (error as NodeJS.ErrnoException).code === 'EPERM';
+    }
+}
+
+/** Whether the lock at `path` was left by a process that is gone, or longer than `staleMs` ago. */
+async function isStale(path: string, staleMs: number): Promise<boolean> {
+    const stat = await fs.stat(path).catch(() => null);
+    if (!stat) {
+        return true;
+    }
+    const owner = Number((await fs.readFile(path, 'utf8').catch(() => '')).split(' ')[0]);
+    const alive = !Number.isInteger(owner) || owner <= 0 || running(owner);
+    return !alive || Date.now() - stat.mtimeMs >= staleMs;
+}
+
+/** Create `path` holding `token`, unless it exists. */
+async function create(path: string, token: string): Promise<boolean> {
+    try {
+        await fs.writeFile(path, token, { flag: 'wx' });
+        return true;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+            return false;
+        }
+        throw error;
+    }
+}
+
+/** Remove `path` if it still holds `token`, so a lock someone else took over is left alone. */
+async function removeOwn(path: string, token: string): Promise<void> {
+    if ((await fs.readFile(path, 'utf8').catch(() => null)) === token) {
+        await fs.rm(path, { force: true }).catch(() => undefined);
     }
 }
 
@@ -89,24 +124,32 @@ function running(pid: number): boolean {
  */
 async function tryLock(path: string, staleMs: number): Promise<(() => Promise<void>) | null> {
     await fs.mkdir(dirname(path), { recursive: true });
-    for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-            await fs.writeFile(path, String(process.pid), { flag: 'wx' });
-            return () => fs.rm(path, { force: true }).catch(() => undefined);
-        } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-                throw error;
-            }
-            const stat = await fs.stat(path).catch(() => null);
-            const owner = Number(await fs.readFile(path, 'utf8').catch(() => ''));
-            const alive = !Number.isInteger(owner) || owner <= 0 || running(owner);
-            if (stat && alive && Date.now() - stat.mtimeMs < staleMs) {
-                return null;
-            }
-            await fs.rm(path, { force: true }).catch(() => undefined);
-        }
+    const token = `${process.pid} ${randomUUID()}`;
+    const release = () => removeOwn(path, token);
+    if (await create(path, token)) {
+        return release;
     }
-    return null;
+    if (!(await isStale(path, staleMs))) {
+        return null;
+    }
+    // One process at a time takes over a stale lock, and checks again first: another may
+    // already have replaced it with a live one.
+    const recovery = `${path}.recovery`;
+    if (!(await create(recovery, token))) {
+        if (await isStale(recovery, RECOVERY_STALE_MS)) {
+            await fs.rm(recovery, { force: true }).catch(() => undefined);
+        }
+        return null;
+    }
+    try {
+        if (!(await isStale(path, staleMs))) {
+            return null;
+        }
+        await fs.rm(path, { force: true });
+        return (await create(path, token)) ? release : null;
+    } finally {
+        await removeOwn(recovery, token);
+    }
 }
 
 function parseState(text: string): UploadState | null {
@@ -648,16 +691,15 @@ export class NativeUploader {
         const temporary = `${this.deps.statePath}.${process.pid}.tmp`;
         let release: (() => Promise<void>) | null = null;
         try {
-            for (let waited = 0; waited < 2_000 && !release; waited += 50) {
-                release = await tryLock(
+            // Never write unlocked: a lock its holder abandoned is taken over once stale.
+            while (
+                !(release = await tryLock(
                     `${this.deps.statePath}.lock`,
                     NATIVE_UPLOAD_LIMITS.stateLockStaleMs,
-                );
-                if (!release) {
-                    await new Promise((resolve) => setTimeout(resolve, 50));
-                }
+                ))
+            ) {
+                await new Promise((resolve) => setTimeout(resolve, 50));
             }
-            // Still locked after 2 s: write anyway rather than lose this run's marks.
             await this.merge();
             await fs.writeFile(temporary, JSON.stringify(this.state));
             await fs.rename(temporary, this.deps.statePath);

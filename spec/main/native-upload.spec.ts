@@ -7,7 +7,7 @@ import {
     writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 import { readMinidumpUploadInfo } from '../../src/main/minidump';
@@ -387,6 +387,17 @@ describe('NativeUploader', () => {
         ]);
         expect(test.state().reports[uuid(1)].status).toBe('sent');
         expect(test.state().reports[uuid(2)].status).toBe('sent');
+    });
+
+    it('leaves a dump to the live instance that claimed it, and its claim in place', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        const claim = join(test.root, 'native-upload-claims', uuid(1));
+        mkdirSync(dirname(claim), { recursive: true });
+        writeFileSync(claim, `${process.pid} another-instance`);
+        expect(await test.uploader().uploadEarlierDumps()).toBe(0);
+        expect(test.posted).toHaveLength(0);
+        expect(readFileSync(claim, 'utf8')).toBe(`${process.pid} another-instance`);
     });
 
     it('takes over a claim left by a process that is gone', async () => {
