@@ -112,6 +112,19 @@ describe('SegmentWriter', () => {
         expect(manifest().truncated).toBeUndefined();
     });
 
+    it('keeps the previous recording when a full snapshot is over the limit', async () => {
+        const cap = Buffer.byteLength(meta() + full()) + 2;
+        const { segments, lines, manifest, log } = writer(cap);
+        segments.append([meta(), full()]);
+        const huge = JSON.stringify({ type: 2, data: { node: 'x'.repeat(cap) }, timestamp: 3 });
+        segments.append([meta(), huge, incremental(4)]);
+        segments.append([meta(), huge]);
+        await segments.flush();
+        expect(lines(SEG0)).toEqual([meta(), full()]);
+        expect(manifest().files).toEqual([SEG0]);
+        expect(log.warn).toHaveBeenCalledTimes(2);
+    });
+
     it('attaches the manifest and the segments under the shared names', async () => {
         const { segments } = writer();
         expect(await segments.attachments()).toEqual([]);
@@ -131,6 +144,29 @@ describe('replay files on disk', () => {
         expect(
             parseManifest('{"version":1,"format":"rrweb","files":["../x",' + `"${SEG1}"]}`)?.files,
         ).toEqual([SEG1]);
+    });
+
+    it('orders segments by their Meta event and lists only the segments attached', async () => {
+        const { segments, directory } = writer();
+        segments.append([meta(1280, 720, 15000), full()]);
+        segments.append([meta(800, 600, 30000), full()]);
+        await segments.flush();
+        // As if the older slot were reused after the manifest was written.
+        writeFileSync(join(directory, SEG0), `${meta(640, 480, 45000)}\n${full()}\n`);
+        let attached = await readReplayDirectory(directory);
+        expect(attached.map((a) => a.filename)).toEqual([REPLAY_MANIFEST, SEG1, SEG0]);
+        expect(JSON.parse(new TextDecoder().decode(attached[0].data as Uint8Array))).toMatchObject({
+            width: 640,
+            height: 480,
+            files: [SEG1, SEG0],
+        });
+
+        writeFileSync(join(directory, SEG0), '');
+        attached = await readReplayDirectory(directory);
+        expect(attached.map((a) => a.filename)).toEqual([REPLAY_MANIFEST, SEG1]);
+        expect(JSON.parse(new TextDecoder().decode(attached[0].data as Uint8Array)).files).toEqual([
+            SEG1,
+        ]);
     });
 
     it('reads a directory only when its newest segment was written within the window', async () => {
@@ -331,6 +367,16 @@ describe('ReplayController', () => {
         expect(open.ready(fakeContents(3))).toMatchObject({ record: true });
     });
 
+    it('drops event batches once the sender is no longer trusted', async () => {
+        let trusted = true;
+        const { replay, ready, events } = controller(() => trusted);
+        const a = fakeContents(1);
+        ready(a);
+        trusted = false;
+        events(a, [meta(), full()]);
+        expect(await replay.attachments()).toEqual([]);
+    });
+
     it("moves the previous run's recording aside at launch", async () => {
         const first = controller();
         first.replay.prepareDirectory();
@@ -420,6 +466,12 @@ describe('reports', () => {
         expect(client.isReplayPaused()).toBe(true);
         await toggle({ sender, senderFrame: { parent: null } }, { paused: false });
         expect(client.isReplayPaused()).toBe(false);
+
+        for (let i = 0; i < 50; i++) {
+            await toggle({ sender, senderFrame: { parent: null } }, { paused: false });
+        }
+        await toggle({ sender, senderFrame: { parent: null } }, { paused: true });
+        expect(client.isReplayPaused()).toBe(true);
     });
 
     it('does nothing without replay', async () => {

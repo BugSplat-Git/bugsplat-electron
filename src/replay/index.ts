@@ -41,6 +41,7 @@ export interface ReplayRecorderDeps {
     send: (lines: string[]) => void;
     record: typeof record;
     setTimeout: (fn: () => void, ms: number) => unknown;
+    clearTimeout: (handle: unknown) => void;
 }
 
 /** @internal Exposed for tests. */
@@ -48,6 +49,19 @@ export function createRecorder(config: ReplayRecordConfig, deps: ReplayRecorderD
     let stop: (() => void) | undefined;
     let buffer: string[] = [];
     let scheduled = false;
+    let checkout: unknown;
+
+    // rrweb checks checkoutEveryNms only when it emits an event, so an idle page would keep
+    // one old segment forever. Each checkout restarts this timer, which takes one when idle.
+    const scheduleCheckout = (): void => {
+        deps.clearTimeout(checkout);
+        checkout = deps.setTimeout(() => {
+            checkout = undefined;
+            if (stop) {
+                deps.record.takeFullSnapshot(true);
+            }
+        }, config.checkoutEveryMs);
+    };
 
     const flush = (): void => {
         scheduled = false;
@@ -67,6 +81,7 @@ export function createRecorder(config: ReplayRecordConfig, deps: ReplayRecorderD
                 emit: (event) => {
                     if (event.type === META) {
                         flush();
+                        scheduleCheckout();
                     }
                     buffer.push(JSON.stringify(event));
                     if (event.type === FULL_SNAPSHOT || endsInteraction(event)) {
@@ -95,6 +110,8 @@ export function createRecorder(config: ReplayRecordConfig, deps: ReplayRecorderD
         const current = stop;
         stop = undefined;
         current?.();
+        deps.clearTimeout(checkout);
+        checkout = undefined;
         buffer = [];
         scheduled = false;
     };
@@ -130,6 +147,7 @@ export async function installReplay(): Promise<void> {
         send: (lines) => ipcRenderer.send(CHANNELS.replayEvents, lines),
         record,
         setTimeout: (fn, ms) => setTimeout(fn, ms),
+        clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
     });
     ipcRenderer.on(CHANNELS.replayControl, (_event, message: ReplayControlMessage) => {
         if (message?.record) {

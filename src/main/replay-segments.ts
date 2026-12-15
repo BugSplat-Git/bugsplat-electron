@@ -14,6 +14,7 @@ export const SEGMENT_FILES = [
 ] as const;
 
 const META_PREFIX = '{"type":4,';
+const FULL_SNAPSHOT_PREFIX = '{"type":2,';
 
 export interface ReplayManifest {
     version: 1;
@@ -56,6 +57,20 @@ function metaSize(line: string): { width: number; height: number } | null {
     }
 }
 
+/** The Meta event a segment starts with, or null if it does not start with one. */
+function segmentStart(
+    data: Uint8Array,
+): { timestamp: number; width: number; height: number } | null {
+    const end = data.indexOf(10);
+    const line = Buffer.from(data.subarray(0, end < 0 ? data.byteLength : end)).toString('utf8');
+    const size = metaSize(line);
+    if (!size) {
+        return null;
+    }
+    const { timestamp } = JSON.parse(line) as { timestamp?: unknown };
+    return typeof timestamp === 'number' ? { timestamp, ...size } : null;
+}
+
 /**
  * Two alternating NDJSON segment files. Each rrweb Meta event (the start of a full snapshot,
  * at every checkout and whenever recording restarts) truncates the older slot and starts a
@@ -69,6 +84,7 @@ export class SegmentWriter {
     private readonly capped = new Set<Slot>();
     private width = 0;
     private height = 0;
+    private pendingMeta: { line: string; size: { width: number; height: number } } | null = null;
     private chain: Promise<void> = Promise.resolve();
 
     constructor(private readonly options: SegmentWriterOptions) {}
@@ -93,7 +109,29 @@ export class SegmentWriter {
             const meta = line.startsWith(META_PREFIX) ? metaSize(line) : null;
             if (meta) {
                 write();
-                this.startSegment(meta);
+                this.appending = false;
+                this.pendingMeta = { line, size: meta };
+                continue;
+            }
+            if (this.pendingMeta) {
+                // A segment starts only once its full snapshot fits, so a snapshot over the
+                // limit never replaces a slot that still holds a replayable recording.
+                const start = this.pendingMeta;
+                this.pendingMeta = null;
+                if (!line.startsWith(FULL_SNAPSHOT_PREFIX)) {
+                    continue;
+                }
+                const size = Buffer.byteLength(start.line) + Buffer.byteLength(line) + 2;
+                if (size > this.options.maxSegmentBytes) {
+                    this.options.logger.warn(
+                        `replay: a full snapshot over ${this.options.maxSegmentBytes} bytes was skipped; the previous recording is kept`,
+                    );
+                    continue;
+                }
+                this.startSegment(start.size);
+                this.bytes = size;
+                pending.push(`${start.line}\n`, `${line}\n`);
+                continue;
             }
             if (!this.appending || this.newest === null || this.capped.has(this.newest)) {
                 continue;
@@ -113,6 +151,7 @@ export class SegmentWriter {
     /** Stop appending until the next Meta event (recording paused or moved to another window). */
     interrupt(): void {
         this.appending = false;
+        this.pendingMeta = null;
     }
 
     flush(): Promise<void> {
@@ -139,9 +178,12 @@ export class SegmentWriter {
     }
 
     /** The manifest and segment files, once everything received so far is on disk. */
-    async attachments(): Promise<BugSplatAttachment[]> {
-        await this.flush();
-        return readReplayDirectory(this.options.directory);
+    attachments(): Promise<BugSplatAttachment[]> {
+        // Read in the write queue, so no slot is reused between reading the manifest and
+        // reading the segments.
+        const read = this.chain.then(() => readReplayDirectory(this.options.directory));
+        this.chain = read.then(() => undefined);
+        return read;
     }
 
     private files(): string[] {
@@ -228,32 +270,55 @@ export async function readReplayDirectory(
     options: ReadReplayOptions = {},
 ): Promise<BugSplatAttachment[]> {
     try {
-        const manifestText = await fs.readFile(join(directory, REPLAY_MANIFEST), 'utf8');
-        const manifest = parseManifest(manifestText);
-        const newest = manifest?.files.at(-1);
-        if (!manifest || !newest) {
+        const manifest = parseManifest(await fs.readFile(join(directory, REPLAY_MANIFEST), 'utf8'));
+        if (!manifest) {
+            return [];
+        }
+        // Another process (the hang watchdog) can read while a slot is being reused, so
+        // each segment must start with a Meta event and they are put in the order those
+        // were recorded; the attached manifest lists only the segments attached.
+        const segments: Array<{
+            file: string;
+            data: Uint8Array;
+            start: NonNullable<ReturnType<typeof segmentStart>>;
+        }> = [];
+        for (const file of manifest.files) {
+            const data = await fs.readFile(join(directory, file)).catch(() => null);
+            const start = data?.byteLength ? segmentStart(data) : null;
+            if (data && start) {
+                segments.push({ file, data: new Uint8Array(data), start });
+            }
+        }
+        segments.sort((a, b) => a.start.timestamp - b.start.timestamp);
+        const newest = segments.at(-1);
+        if (!newest) {
             return [];
         }
         if (options.newestBetween) {
-            const written = (await fs.stat(join(directory, newest))).mtimeMs;
+            const written = (await fs.stat(join(directory, newest.file))).mtimeMs;
             const [from, to] = options.newestBetween;
             if (written < from || written > to) {
                 return [];
             }
         }
-        const segments: BugSplatAttachment[] = [];
-        for (const file of manifest.files) {
-            const data = await fs.readFile(join(directory, file)).catch(() => null);
-            if (data?.byteLength) {
-                segments.push({ filename: file, data: new Uint8Array(data) });
-            }
-        }
-        if (!segments.length) {
-            return [];
-        }
+        const files = segments.map((segment) => segment.file);
+        const truncated = Array.isArray(manifest.truncated)
+            ? manifest.truncated.filter((file) => files.includes(file))
+            : [];
+        const { truncated: _truncated, ...rest } = manifest;
+        const attached: ReplayManifest = {
+            ...rest,
+            width: newest.start.width,
+            height: newest.start.height,
+            files,
+            ...(truncated.length ? { truncated } : {}),
+        };
         return [
-            { filename: REPLAY_MANIFEST, data: new TextEncoder().encode(manifestText) },
-            ...segments,
+            {
+                filename: REPLAY_MANIFEST,
+                data: new TextEncoder().encode(JSON.stringify(attached)),
+            },
+            ...segments.map(({ file, data }) => ({ filename: file, data })),
         ];
     } catch {
         return [];

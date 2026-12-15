@@ -173,7 +173,14 @@ export class ReplayController {
     };
 
     private readonly onEvents = (event: IpcMainEvent, lines: unknown): void => {
-        if (this.paused || event.sender !== this.active || !Array.isArray(lines)) {
+        // The active WebContents can have navigated to a page the app does not trust, and its
+        // subframes share it as sender, so trust is checked for every batch.
+        if (
+            this.paused ||
+            event.sender !== this.active ||
+            !Array.isArray(lines) ||
+            !this.deps.trust(event)
+        ) {
             return;
         }
         this.writer.append(lines);
