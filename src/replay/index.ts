@@ -40,6 +40,8 @@ const MASK_ALL_INPUTS = {
     week: true,
     textarea: true,
     select: true,
+    // A select's options keep their value attributes in snapshots and mutations.
+    option: true,
     password: true,
     hidden: true,
     // and file inputs, whose value carries the chosen file's name.
