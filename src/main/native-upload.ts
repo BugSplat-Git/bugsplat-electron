@@ -5,14 +5,11 @@ import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import type { Logger } from '../shared/logger';
-import {
-    readBreadcrumbDirectory,
-    readBreadcrumbRunStart,
-    readBreadcrumbSessionTime,
-} from './breadcrumb-journal';
+import { readBreadcrumbDirectory } from './breadcrumb-journal';
 import { readMinidumpUploadInfo } from './minidump';
+import { RUN_CRASH_KEY } from './native';
 import type { FetchLike } from './options';
-import { readReplayDirectory, readReplayRunStart } from './replay-segments';
+import { readReplayDirectory } from './replay-segments';
 
 export const NATIVE_UPLOAD_LIMITS = {
     /** Dumps from earlier runs sent per launch, newest first; the rest wait for the next launch. */
@@ -47,6 +44,8 @@ export interface Dump {
     id: string;
     path: string;
     mtimeMs: number;
+    /** Crashpad's `process_type` (`browser` for the main process), once the dump was read. */
+    processType?: string;
 }
 
 interface ReportState {
@@ -71,10 +70,14 @@ export interface NativeUploaderDeps {
     rateLimit?: boolean;
     fetch: FetchLike;
     logger: Logger;
-    /** The files a dump written during this run carries (recording, breadcrumbs). */
+    /** The files a dump this run wrote carries: the recording and breadcrumbs as they are now. */
     currentAttachments: () => Promise<BugSplatAttachment[]>;
-    previousReplayDirectory: string | null;
-    previousBreadcrumbsDirectory: string | null;
+    /** This run's id, which the dumps it writes carry in the `bugsplat.run` crash key. */
+    runId: string;
+    /** Whether another run is still going: its dumps are left to it. */
+    isRunLive: (runId: string) => boolean;
+    /** The files a dump written by a run that is over carries, from that run's directory. */
+    runAttachments: (runId: string, dump: Dump) => Promise<BugSplatAttachment[]>;
     now?: () => number;
     sleep?: (ms: number) => Promise<void>;
 }
@@ -233,12 +236,38 @@ export function buildUploadForm(
     return form;
 }
 
+/**
+ * What a dump written by a run that is over carries, from that run's directories: its recording,
+ * and its breadcrumbs. A main-process dump ends its run and takes all of them; a child process's
+ * dump only those up to it, so it doesn't carry what followed.
+ */
+export async function readRunAttachments(
+    directories: { replay?: string; breadcrumbs?: string },
+    runId: string,
+    dump: Dump,
+): Promise<BugSplatAttachment[]> {
+    return [
+        ...(directories.replay ? await readReplayDirectory(directories.replay, { runId }) : []),
+        ...(directories.breadcrumbs
+            ? await readBreadcrumbDirectory(directories.breadcrumbs, {
+                  until:
+                      dump.processType === 'browser'
+                          ? undefined
+                          : dump.mtimeMs + NATIVE_UPLOAD_LIMITS.settleMs,
+              })
+            : []),
+    ];
+}
+
 export class NativeUploader {
     readonly launchedAt: number;
     private state: UploadState = { version: 1, reports: {} };
     private loaded: Promise<void>;
     private readonly busy = new Set<string>();
     private readonly attempted = new Set<string>();
+    /** The run each dump was written by (`null`: none named), read once per dump. */
+    private readonly runIds = new Map<string, string | null>();
+    private readonly processTypes = new Map<string, string>();
     /** Entries pruned this run: never brought back from another instance's copy. */
     private readonly pruned = new Set<string>();
     private chain: Promise<unknown> = Promise.resolve();
@@ -262,59 +291,17 @@ export class NativeUploader {
     }
 
     /**
-     * Keep the previous run's recording and breadcrumbs with each dump that run wrote, until that
-     * dump is sent, whichever launch sends it: the next launch replaces both. Call it at startup,
-     * without waiting for the network or for `uploadEarlierDumps()`.
+     * Keep the recording and breadcrumbs of the run that wrote each dump left by an earlier run, until that dump
+     * is sent, whichever launch sends it. Call it at startup, without waiting for the network or
+     * for `uploadEarlierDumps()`.
      */
     async keepEarlierReplays(): Promise<void> {
         await this.loaded;
-        const replayStart = this.deps.previousReplayDirectory
-            ? await readReplayRunStart(this.deps.previousReplayDirectory)
-            : null;
-        const breadcrumbsStart = this.deps.previousBreadcrumbsDirectory
-            ? await readBreadcrumbRunStart(this.deps.previousBreadcrumbsDirectory)
-            : null;
-        const startedAt = Math.max(replayStart ?? -Infinity, breadcrumbsStart ?? -Infinity);
-        if (startedAt === -Infinity) {
-            return;
-        }
-        // Both are the previous run's only if that run wrote both: one left by an older run
-        // must not be combined with the other.
-        const replayDirectory =
-            replayStart === startedAt ? this.deps.previousReplayDirectory : null;
-        const breadcrumbsDirectory =
-            breadcrumbsStart === startedAt ? this.deps.previousBreadcrumbsDirectory : null;
-        // Dump times on that run's session clock, so a clock change during the run doesn't put
-        // its own dumps before its start.
-        const sessionTime = (wallMs: number) =>
-            breadcrumbsDirectory
-                ? readBreadcrumbSessionTime(breadcrumbsDirectory, wallMs)
-                : Promise.resolve(wallMs);
-        const fromPreviousRun: Dump[] = [];
-        for (const dump of await this.earlierDumps()) {
-            if (
-                (await sessionTime(dump.mtimeMs)) >= startedAt &&
-                // Dumps past maxAgeMs are never sent, so their recordings aren't kept.
-                this.now() - dump.mtimeMs <= NATIVE_UPLOAD_LIMITS.maxAgeMs
-            ) {
-                fromPreviousRun.push(dump);
-            }
-        }
-        if (!fromPreviousRun.length) {
-            return;
-        }
-        const recording = replayDirectory ? await readReplayDirectory(replayDirectory) : [];
-        await this.preparing(async () => {
-            for (const dump of fromPreviousRun) {
-                // Up to this dump only, so one crash doesn't carry what followed an earlier one.
-                const breadcrumbs = breadcrumbsDirectory
-                    ? await readBreadcrumbDirectory(breadcrumbsDirectory, {
-                          until: dump.mtimeMs + NATIVE_UPLOAD_LIMITS.settleMs,
-                      })
-                    : [];
-                await this.keepReplay(dump.id, [...recording, ...breadcrumbs]);
-            }
-        });
+        // Dumps past maxAgeMs are never sent, so their recordings aren't kept.
+        const dumps = (await this.earlierDumps()).filter(
+            (dump) => this.now() - dump.mtimeMs <= NATIVE_UPLOAD_LIMITS.maxAgeMs,
+        );
+        await this.takeable(dumps);
     }
 
     /** Send dumps left by earlier runs. Resolves how many were sent. */
@@ -330,6 +317,9 @@ export class NativeUploader {
             }
             if (tried >= NATIVE_UPLOAD_LIMITS.maxPerLaunch) {
                 break;
+            }
+            if (!(await this.takeable([dump])).length) {
+                continue;
             }
             tried += 1;
             if (await this.enqueue(dump)) {
@@ -380,8 +370,7 @@ export class NativeUploader {
                 this.isPending(dump.id) &&
                 !this.busy.has(dump.id),
         );
-        await this.keepCurrentReplay(dumps);
-        for (const dump of dumps) {
+        for (const dump of await this.takeable(dumps)) {
             await this.enqueue(dump);
         }
     }
@@ -393,14 +382,19 @@ export class NativeUploader {
         const deadline = this.now() + NATIVE_UPLOAD_LIMITS.processGoneWaitMs;
         let sent = 0;
         while (this.now() < deadline) {
-            const dumps = (await listDumps(this.deps.databasePath)).filter(
+            const listed = (await listDumps(this.deps.databasePath)).filter(
                 (dump) =>
                     dump.mtimeMs >= since && this.isPending(dump.id) && !this.busy.has(dump.id),
             );
-            const ready = dumps.filter(
-                (dump) => this.now() - dump.mtimeMs >= NATIVE_UPLOAD_LIMITS.settleMs,
+            const dumps: Dump[] = [];
+            for (const dump of listed) {
+                if ((await this.runOf(dump)) !== 'live') {
+                    dumps.push(dump);
+                }
+            }
+            const ready = await this.takeable(
+                dumps.filter((dump) => this.now() - dump.mtimeMs >= NATIVE_UPLOAD_LIMITS.settleMs),
             );
-            await this.keepCurrentReplay(ready);
             for (const dump of ready) {
                 if (await this.enqueue(dump)) {
                     sent += 1;
@@ -425,6 +419,79 @@ export class NativeUploader {
     private isPending(id: string): boolean {
         const report = this.state.reports[id];
         return !this.attempted.has(id) && (!report || report.status === 'trying');
+    }
+
+    /**
+     * The run that wrote a dump, from its `bugsplat.run` crash key: this one (`'self'`), another
+     * that is still going (`'live'`), the id of one that is over, `null` when the dump names no
+     * run (written without the key, or not a complete minidump), or `undefined` when it can't be
+     * read now.
+     */
+    private async runOf(dump: Dump): Promise<'self' | 'live' | string | null | undefined> {
+        let runId = this.runIds.get(dump.id);
+        if (runId === undefined) {
+            const data = await fs.readFile(dump.path).catch(() => null);
+            if (!data) {
+                return undefined;
+            }
+            const info = readMinidumpUploadInfo(new Uint8Array(data));
+            runId = info?.parameters[RUN_CRASH_KEY] ?? null;
+            if (info) {
+                this.runIds.set(dump.id, runId);
+                const type = info.parameters.process_type ?? info.parameters.ptype;
+                if (type !== undefined) {
+                    this.processTypes.set(dump.id, type);
+                }
+            }
+        }
+        if (runId === null) {
+            return null;
+        }
+        if (runId === this.deps.runId) {
+            return 'self';
+        }
+        return this.deps.isRunLive(runId) ? 'live' : runId;
+    }
+
+    /**
+     * The dumps this instance may send now, each with the recording of the run that wrote it
+     * kept first: this run's as it is now, or what a run that is over left in its directory.
+     * Dumps of another instance that is still running are left to it, and a dump that names no
+     * run carries no recording, as it can't be told whose it is.
+     */
+    private async takeable(dumps: readonly Dump[]): Promise<Dump[]> {
+        const mine: Dump[] = [];
+        const earlier: Array<{ dump: Dump; runId: string }> = [];
+        const result: Dump[] = [];
+        for (const dump of dumps) {
+            const run = await this.runOf(dump);
+            if (run === undefined || run === 'live') {
+                continue;
+            }
+            result.push(dump);
+            if (run === 'self') {
+                mine.push(dump);
+            } else if (run !== null) {
+                earlier.push({
+                    dump: { ...dump, processType: this.processTypes.get(dump.id) },
+                    runId: run,
+                });
+            }
+        }
+        await this.keepCurrentReplay(mine);
+        if (earlier.length) {
+            await this.preparing(async () => {
+                for (const { dump, runId } of earlier) {
+                    if (!(await this.keptReplay(dump.id))) {
+                        const recording = await this.deps
+                            .runAttachments(runId, dump)
+                            .catch(() => [] as BugSplatAttachment[]);
+                        await this.keepReplay(dump.id, recording);
+                    }
+                }
+            });
+        }
+        return result;
     }
 
     /**

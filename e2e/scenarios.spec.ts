@@ -248,6 +248,8 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         launch('utility-crash');
         const crash = await crashpad.waitFor();
         expectProcessType(crash, 'utility');
+        // Every process's dumps name the run, so the SDK sends each with its run's recording.
+        expect(crash.fields['bugsplat.run']).toMatch(/^[0-9a-f-]{36}$/);
         expect(crash.fields.product).toBe('bugsplat-electron-example');
         expect(crash.fields.version).toBe('1.0.0');
         expect(crash.files.upload_file_minidump?.magic).toBe('MDMP');
@@ -395,7 +397,14 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
     });
 
     const REPLAY_MANIFEST = 'bugsplat-replay.json';
-    const replayDir = (running: RunningApp) => join(running.userData, 'bugsplat', 'replay');
+    /** The directory of the only run that used this userData folder. */
+    const runDir = (running: RunningApp) => {
+        const runs = join(running.userData, 'bugsplat', 'runs');
+        const names = readdirSync(runs);
+        expect(names).toHaveLength(1);
+        return join(runs, names[0]);
+    };
+    const replayDir = (running: RunningApp) => join(runDir(running), 'replay');
     const recordedTypes = (text: string) =>
         text
             .split('\n')
@@ -489,6 +498,58 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
             Buffer.byteLength(crashedSegment),
         );
     }, 90_000);
+
+    it("replay: with two instances sharing userData, a main crash in one is sent with that one's recording and breadcrumbs", async () => {
+        const survivor = launch('main-post');
+        await js.waitFor(isCrash);
+        const runs = join(survivor.userData, 'bugsplat', 'runs');
+        const [survivorRun] = readdirSync(runs);
+        const others: RunningApp[] = [];
+        const start = (scenario: string) => {
+            const running = launchExample({
+                scenario,
+                submitUrl: crashpad.url,
+                jsUrl: js.url,
+                userData: survivor.userData,
+            });
+            others.push(running);
+            return running;
+        };
+        try {
+            const crashed = start('main-crash');
+            await Promise.race([
+                crashed.exited,
+                new Promise((resolve) => setTimeout(resolve, 15_000)),
+            ]);
+            await crashed.kill();
+            // The survivor may send it as soon as the crashed run is over; a later launch
+            // does otherwise.
+            start('main-post');
+            const crash = await crashpad.waitFor(undefined, 30_000);
+            expectDumpWithRecording(crash);
+            expectProcessType(crash, 'browser');
+            const crashedRun = crash.fields['bugsplat.run'];
+            expect(crashedRun).toMatch(/^[0-9a-f-]{36}$/);
+            expect(crashedRun).not.toBe(survivorRun);
+            // Its breadcrumbs too: the survivor's ('main-post') are not among them.
+            const started = breadcrumbsOf(crash)
+                .entries.filter((entry) => entry.message === 'Demo started')
+                .map((entry) => (entry.data as { scenario?: string } | undefined)?.scenario);
+            expect(started).toEqual(['main-crash']);
+            const crashedSegment = readFileSync(
+                join(runs, crashedRun, 'replay', 'bugsplat-replay-0.rrweb.ndjson'),
+            );
+            expect(crash.files['bugsplat-replay-0.rrweb.ndjson']?.size).toBe(
+                crashedSegment.byteLength,
+            );
+            // The survivor kept running, and nothing touched its recording.
+            expect(survivor.child.exitCode).toBeNull();
+            expect(existsSync(join(runs, survivorRun, 'replay', REPLAY_MANIFEST))).toBe(true);
+            await crashpad.expectNone((request) => request !== crash, 5_000);
+        } finally {
+            await Promise.all(others.map((running) => running.kill()));
+        }
+    }, 120_000);
 
     it('without replay or breadcrumbs, Crashpad uploads native crashes directly', async () => {
         launch('renderer-crash', { extraEnv: { BUGSPLAT_REPLAY: '0', BUGSPLAT_BREADCRUMBS: '0' } });

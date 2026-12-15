@@ -1,4 +1,5 @@
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, app } from 'electron';
+import { join } from 'node:path';
 import { enableJsCallStacks } from './features';
 import type { InitStep } from './init';
 import { installIpc, trustTopLevelFrames } from './ipc';
@@ -12,23 +13,17 @@ import {
     postPendingHang,
 } from './signals/main-unresponsive';
 import { installUnresponsive } from './signals/unresponsive';
-import { app } from 'electron';
-import { join } from 'node:path';
-import { NATIVE_UPLOAD_LIMITS, NativeUploader } from './native-upload';
+import { NATIVE_UPLOAD_LIMITS, NativeUploader, readRunAttachments } from './native-upload';
 import { buildSubmitUrl } from './native';
 import { breadcrumbsOnNativeCrashes, replayOnNativeCrashes, usesSdkNativeUpload } from './options';
-import { breadcrumbRecorder } from './breadcrumbs';
+import { breadcrumbRecorder, breadcrumbsDirectoryOf } from './breadcrumbs';
 import {
     defaultBreadcrumbSourceDeps,
     installBreadcrumbSources,
 } from './signals/breadcrumb-sources';
-import {
-    defaultReplayDirectories,
-    installReplay,
-    removeReplayDirectories,
-    replayPreloadPath,
-} from './replay';
+import { installReplay, replayDirectoryOf, replayPreloadPath } from './replay';
 import { createFetch } from './transport';
+import { RunRegistry, currentRunId } from './runs';
 
 /** Setup steps run by `init()` after the native reporter and main-process handlers. */
 export function defaultSteps(): InitStep[] {
@@ -82,18 +77,40 @@ export function defaultSteps(): InitStep[] {
         },
 
         {
+            name: 'run directory',
+            run: ({ client, options, logger }) => {
+                if (!client.enabled) {
+                    return;
+                }
+                const runs = new RunRegistry({
+                    root: join(app.getPath('userData'), 'bugsplat'),
+                    logger,
+                });
+                if (!options.replay && !options.breadcrumbs) {
+                    // Nothing this run writes or sends needs the files of runs that are over.
+                    runs.sweep(0);
+                    return;
+                }
+                if (runs.claim()) {
+                    client.runs = runs;
+                    // A run that quits leaves nothing behind; one that crashes or is killed keeps
+                    // its directory for the next launch.
+                    app.on('quit', () => runs.end());
+                }
+                runs.sweep();
+            },
+        },
+
+        {
             name: 'breadcrumbs',
             run: ({ client, options, logger }) => {
                 const recorder = breadcrumbRecorder();
-                const root = join(app.getPath('userData'), 'bugsplat');
                 recorder.configure(options.breadcrumbs, {
                     sdkVersion: client.sdkVersion,
                     logger,
-                    directories: client.enabled
-                        ? {
-                              directory: join(root, 'breadcrumbs'),
-                              previousDirectory: join(root, 'breadcrumbs-previous'),
-                          }
+                    // Kept in memory only when there is no run directory.
+                    directory: client.runs
+                        ? breadcrumbsDirectoryOf(client.runs.directory)
                         : undefined,
                 });
                 client.breadcrumbs = recorder;
@@ -117,21 +134,27 @@ export function defaultSteps(): InitStep[] {
             name: 'replay',
             run: ({ client, options, logger }) => {
                 if (!options.replay || !client.enabled) {
-                    // An earlier run's recording must not be taken for this run's at the next
-                    // launch, as with breadcrumbs.
-                    if (client.enabled) {
-                        removeReplayDirectories(defaultReplayDirectories(), logger);
-                    }
+                    return;
+                }
+                if (!client.runs) {
+                    logger.warn(
+                        'replay is off: its directory under userData cannot be created or locked',
+                    );
                     return;
                 }
                 const trustSender = options.trustSender ?? trustTopLevelFrames;
-                client.replay = installReplay(options.replay, logger, (event) => {
-                    try {
-                        return trustSender(event) === true;
-                    } catch {
-                        return false;
-                    }
-                });
+                client.replay = installReplay(
+                    options.replay,
+                    logger,
+                    (event) => {
+                        try {
+                            return trustSender(event) === true;
+                        } catch {
+                            return false;
+                        }
+                    },
+                    client.runs,
+                );
                 if (options.preload !== false && options.preload.register) {
                     registerPreloadEverywhere(options.preload, logger, undefined, {
                         filePath: replayPreloadPath,
@@ -149,6 +172,7 @@ export function defaultSteps(): InitStep[] {
                 }
                 const replay = replayOnNativeCrashes(options) ? client.replay : null;
                 const breadcrumbs = breadcrumbsOnNativeCrashes(options) ? client.breadcrumbs : null;
+                const runs = client.runs;
                 const uploader = new NativeUploader({
                     databasePath: app.getPath('crashDumps'),
                     statePath: join(app.getPath('userData'), 'bugsplat', 'native-uploads.json'),
@@ -161,8 +185,24 @@ export function defaultSteps(): InitStep[] {
                         ...(replay ? await replay.attachments() : []),
                         ...(breadcrumbs?.attachments() ?? []),
                     ],
-                    previousReplayDirectory: replay?.previousDirectory ?? null,
-                    previousBreadcrumbsDirectory: breadcrumbs?.previousDirectory ?? null,
+                    runId: runs?.runId ?? currentRunId(),
+                    isRunLive: (runId) => runs?.isLive(runId) ?? false,
+                    runAttachments: async (runId, dump) => {
+                        if (!runs) {
+                            return [];
+                        }
+                        const directory = runs.directoryOf(runId);
+                        return readRunAttachments(
+                            {
+                                replay: replay ? replayDirectoryOf(directory) : undefined,
+                                breadcrumbs: breadcrumbs
+                                    ? breadcrumbsDirectoryOf(directory)
+                                    : undefined,
+                            },
+                            runId,
+                            dump,
+                        );
+                    },
                 });
                 client.nativeUploader = uploader;
                 client.dumpsCarryReplay = !!replay;

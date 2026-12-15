@@ -1,5 +1,6 @@
 import {
     chmodSync,
+    rmSync,
     existsSync,
     mkdirSync,
     mkdtempSync,
@@ -8,6 +9,7 @@ import {
     utimesSync,
     writeFileSync,
 } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -17,6 +19,7 @@ import {
     NATIVE_UPLOAD_LIMITS,
     NativeUploader,
     buildUploadForm,
+    readRunAttachments,
     listDumps,
     uploadUrl,
 } from '../../src/main/native-upload';
@@ -27,7 +30,8 @@ import {
     usesSdkNativeUpload,
 } from '../../src/main/options';
 import { BREADCRUMBS_FILE } from '../../src/main/breadcrumb-journal';
-import { REPLAY_MANIFEST, REPLAY_RUN_FILE, SEGMENT_FILES } from '../../src/main/replay-segments';
+import { RUN_CRASH_KEY } from '../../src/main/native';
+import { REPLAY_MANIFEST, SEGMENT_FILES } from '../../src/main/replay-segments';
 import { buildMinidump } from '../helpers/minidump';
 
 const NOW = 1_800_000_000_000;
@@ -106,8 +110,12 @@ interface Posted {
 function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: boolean } = {}) {
     const root = mkdtempSync(join(tmpdir(), 'bugsplat-native-'));
     const database = join(root, 'Crashpad');
-    const previous = join(root, 'replay-previous');
-    const breadcrumbsPrevious = join(root, 'breadcrumbs-previous');
+    /** This run, and an earlier run that is over unless added to `live`. */
+    const mine = randomUUID();
+    const earlier = randomUUID();
+    const live = new Set<string>();
+    const runDirectory = (runId: string) => join(root, 'runs', runId, 'replay');
+    const journalDirectory = (runId: string) => join(root, 'runs', runId, 'breadcrumbs');
     const statePath = join(root, 'native-uploads.json');
     let now = NOW;
     const posted: Posted[] = [];
@@ -142,24 +150,34 @@ function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: bool
     const currentAttachments = vi.fn(async () => [
         { filename: REPLAY_MANIFEST, data: new TextEncoder().encode('{"current":true}') },
     ]);
-    const addDump = (n: number, ageMs: number, directory = 'completed', extra = {}) => {
+    /** A dump written by `run` (by default the earlier run; null: one that names no run). */
+    const addDump = (
+        n: number,
+        ageMs: number,
+        directory = 'completed',
+        extra = {},
+        run: string | null = earlier,
+    ) => {
         mkdirSync(join(database, directory), { recursive: true });
         const path = join(database, directory, `${uuid(n)}.dmp`);
-        writeFileSync(path, buildMinidump({ process: { ...parameters, ...extra } }));
+        const keys: Record<string, string> = run ? { [RUN_CRASH_KEY]: run } : {};
+        writeFileSync(path, buildMinidump({ process: { ...parameters, ...keys, ...extra } }));
         const at = (now - ageMs) / 1000;
         utimesSync(path, at, at);
         return path;
     };
-    const writePrevious = (startedAgoMs: number) => {
-        mkdirSync(previous, { recursive: true });
-        writeFileSync(join(previous, REPLAY_MANIFEST), PREVIOUS_MANIFEST);
-        writeFileSync(join(previous, SEGMENT_FILES[0]), PREVIOUS_SEGMENT);
+    /** The recording a run left in its directory. */
+    const writeRun = (runId = earlier) => {
+        const directory = runDirectory(runId);
+        mkdirSync(directory, { recursive: true });
         writeFileSync(
-            join(previous, REPLAY_RUN_FILE),
-            JSON.stringify({ startedAt: now - startedAgoMs }),
+            join(directory, REPLAY_MANIFEST),
+            JSON.stringify({ ...JSON.parse(PREVIOUS_MANIFEST), runId }),
         );
+        writeFileSync(join(directory, SEGMENT_FILES[0]), PREVIOUS_SEGMENT);
+        return directory;
     };
-    const uploader = () =>
+    const uploader = (runId = mine) =>
         new NativeUploader({
             databasePath: database,
             statePath,
@@ -169,8 +187,17 @@ function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: bool
             fetch: fetch as never,
             logger,
             currentAttachments,
-            previousReplayDirectory: options.replay === false ? null : previous,
-            previousBreadcrumbsDirectory: breadcrumbsPrevious,
+            runId,
+            isRunLive: (id) => id === runId || live.has(id),
+            runAttachments: (id, dump) =>
+                readRunAttachments(
+                    {
+                        replay: options.replay === false ? undefined : runDirectory(id),
+                        breadcrumbs: journalDirectory(id),
+                    },
+                    id,
+                    dump,
+                ),
             now: () => now,
             sleep: async (ms) => {
                 now += ms;
@@ -185,12 +212,14 @@ function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: bool
         logger,
         currentAttachments,
         addDump,
-        writePrevious,
-        breadcrumbsPrevious,
+        writeRun,
+        journalDirectory,
         uploader,
         state,
         root,
-        previous,
+        mine,
+        earlier,
+        live,
         advance: (ms: number) => (now += ms),
     };
 }
@@ -283,7 +312,7 @@ describe('NativeUploader', () => {
     it("sends a dump from the last run with that run's recording, once", async () => {
         const test = setup();
         test.addDump(1, 60_000);
-        test.writePrevious(70_000);
+        test.writeRun();
         expect(await test.uploader().uploadEarlierDumps()).toBe(1);
         const [post] = test.posted;
         expect(post.gzip).toBe(true);
@@ -292,6 +321,7 @@ describe('NativeUploader', () => {
         );
         expect(post.fields).toEqual({
             ...parameters,
+            [RUN_CRASH_KEY]: test.earlier,
             guid: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
         });
         expect(post.files).toEqual({
@@ -305,28 +335,36 @@ describe('NativeUploader', () => {
         expect(test.posted).toHaveLength(1);
     });
 
-    it('sends no recording from a run that started after the dump was written', async () => {
+    it('sends a dump that names no run without a recording', async () => {
         const test = setup({ compress: false });
-        test.addDump(1, 60_000);
-        test.writePrevious(30_000);
+        test.addDump(1, 60_000, 'completed', {}, null);
+        test.writeRun();
         await test.uploader().uploadEarlierDumps();
         expect(test.posted[0].gzip).toBe(false);
         expect(Object.keys(test.posted[0].files)).toEqual(['upload_file_minidump']);
     });
 
-    it("sends a dump from the last run with that run's breadcrumbs up to the crash", async () => {
+    it("sends a child process's dump with its run's breadcrumbs up to the crash", async () => {
         const test = setup({ replay: false });
         test.addDump(1, 60_000);
-        writeJournal(test.breadcrumbsPrevious, NOW - 3_600_000);
+        writeJournal(test.journalDirectory(test.earlier), NOW - 3_600_000);
         await test.uploader().uploadEarlierDumps();
         const lines = test.posted[0].files[BREADCRUMBS_FILE].trim().split('\n');
         expect(lines.map((line) => JSON.parse(line).message)).toEqual([undefined, 'step 1']);
+    });
 
-        const later = setup({ replay: false });
-        later.addDump(1, 60_000);
-        writeJournal(later.breadcrumbsPrevious, NOW - 50_000);
-        await later.uploader().uploadEarlierDumps();
-        expect(Object.keys(later.posted[0].files)).toEqual(['upload_file_minidump']);
+    it("sends a main-process dump with all of its run's breadcrumbs, whatever the clock did", async () => {
+        const test = setup({ replay: false });
+        // The wall clock went back an hour after the crash was written: nothing is cut off.
+        test.addDump(1, 3_600_000, 'completed', { process_type: 'browser' });
+        writeJournal(test.journalDirectory(test.earlier), NOW - 7_200_000);
+        await test.uploader().uploadEarlierDumps();
+        const lines = test.posted[0].files[BREADCRUMBS_FILE].trim().split('\n');
+        expect(lines.map((line) => JSON.parse(line).message)).toEqual([
+            undefined,
+            'step 1',
+            'step 2',
+        ]);
     });
 
     it("sends a dump with its run's breadcrumbs after that run set the clock back", async () => {
@@ -334,27 +372,28 @@ describe('NativeUploader', () => {
         const rollback = -3_600_000;
         // Written a minute before now on the session clock, an hour earlier on the wall clock.
         test.addDump(1, 60_000 - rollback);
-        writeJournal(test.breadcrumbsPrevious, NOW - 900_000, rollback);
+        writeJournal(test.journalDirectory(test.earlier), NOW - 900_000, rollback);
         await test.uploader().uploadEarlierDumps();
         const lines = test.posted[0].files[BREADCRUMBS_FILE].trim().split('\n');
         expect(lines.map((line) => JSON.parse(line).message)).toEqual([undefined, 'step 1']);
     });
 
-    it('never combines a recording and breadcrumbs left by different runs', async () => {
+    it('takes the recording and breadcrumbs of the run that wrote the dump, never another run', async () => {
         const test = setup();
+        const other = randomUUID();
+        // Another run that is over left a recording; the run that crashed had replay off.
+        test.writeRun(other);
+        writeJournal(test.journalDirectory(test.earlier), NOW - 3_600_000);
         test.addDump(1, 60_000);
-        // An older run recorded; the run that crashed had replay off and breadcrumbs on.
-        test.writePrevious(7_200_000);
-        writeJournal(test.breadcrumbsPrevious, NOW - 3_600_000);
         await test.uploader().uploadEarlierDumps();
         expect(Object.keys(test.posted[0].files).sort()).toEqual(
             [BREADCRUMBS_FILE, 'upload_file_minidump'].sort(),
         );
 
         const same = setup();
+        same.writeRun();
+        writeJournal(same.journalDirectory(same.earlier), NOW - 3_600_000);
         same.addDump(1, 60_000);
-        same.writePrevious(3_600_000);
-        writeJournal(same.breadcrumbsPrevious, NOW - 3_600_000);
         await same.uploader().uploadEarlierDumps();
         expect(Object.keys(same.posted[0].files).sort()).toEqual(
             [BREADCRUMBS_FILE, REPLAY_MANIFEST, SEGMENT_FILES[0], 'upload_file_minidump'].sort(),
@@ -364,14 +403,13 @@ describe('NativeUploader', () => {
     it("keeps the run's recording with its dump until a later launch sends it", async () => {
         const test = setup();
         test.addDump(1, 60_000);
-        test.writePrevious(3_600_000);
+        const directory = test.writeRun();
         const tries = NATIVE_UPLOAD_LIMITS.retryDelaysMs.length + 1;
         test.responses.push(...Array.from({ length: tries }, () => new Error('offline')));
         expect(await test.uploader().uploadEarlierDumps()).toBe(0);
 
-        // The next launch moves that run's recording away and keeps its own.
-        test.writePrevious(30_000);
-        writeFileSync(join(test.previous, SEGMENT_FILES[0]), 'replaced');
+        // The run's directory may be gone by a later launch.
+        rmSync(dirname(directory), { recursive: true, force: true });
         expect(await test.uploader().uploadEarlierDumps()).toBe(1);
         expect(test.posted[0].files[SEGMENT_FILES[0]]).toBe(PREVIOUS_SEGMENT);
         expect(existsSync(join(test.root, 'native-upload-replays', uuid(1)))).toBe(false);
@@ -419,7 +457,7 @@ describe('NativeUploader', () => {
     it('keeps no recording for a dump too old to send', async () => {
         const test = setup();
         test.addDump(1, NATIVE_UPLOAD_LIMITS.maxAgeMs + DAY);
-        test.writePrevious(NATIVE_UPLOAD_LIMITS.maxAgeMs + 2 * DAY);
+        test.writeRun();
         await test.uploader().keepEarlierReplays();
         expect(existsSync(join(test.root, 'native-upload-replays', uuid(1)))).toBe(false);
     });
@@ -525,7 +563,7 @@ describe('NativeUploader', () => {
     it('keeps one whole recording per dump when two instances keep it at once', async () => {
         const test = setup();
         test.addDump(1, 60_000);
-        test.writePrevious(70_000);
+        test.writeRun();
         await Promise.all([
             test.uploader().keepEarlierReplays(),
             test.uploader().keepEarlierReplays(),
@@ -541,6 +579,61 @@ describe('NativeUploader', () => {
         expect(test.posted[0].files[SEGMENT_FILES[0]]).toBe(PREVIOUS_SEGMENT);
     });
 
+    it('leaves the dumps of another instance that is still running to it', async () => {
+        const test = setup();
+        test.live.add(test.earlier);
+        test.writeRun();
+        test.addDump(1, 60_000);
+        const uploader = test.uploader();
+        await uploader.keepEarlierReplays();
+        expect(await uploader.uploadEarlierDumps()).toBe(0);
+        test.advance(10_000);
+        test.addDump(2, 2_000);
+        expect(await uploader.onProcessGone()).toBe(0);
+        expect(test.posted).toHaveLength(0);
+        expect(existsSync(join(test.root, 'native-upload-replays'))).toBe(false);
+        expect(existsSync(join(test.root, 'native-uploads.json'))).toBe(false);
+
+        // Once it is over, a later launch sends them with its recording.
+        test.live.delete(test.earlier);
+        expect(await test.uploader().uploadEarlierDumps()).toBe(2);
+        for (const post of test.posted) {
+            expect(post.files[SEGMENT_FILES[0]]).toBe(PREVIOUS_SEGMENT);
+        }
+    });
+
+    it("sends a dump of another instance that is over with that instance's recording", async () => {
+        const test = setup();
+        const uploader = test.uploader();
+        test.writeRun();
+        test.advance(10_000);
+        test.addDump(2, 2_000);
+        expect(await uploader.onProcessGone()).toBe(1);
+        expect(test.posted[0].files[SEGMENT_FILES[0]]).toBe(PREVIOUS_SEGMENT);
+        expect(test.currentAttachments).not.toHaveBeenCalled();
+    });
+
+    it('two concurrent instances each send their own dumps with their own recordings', async () => {
+        const test = setup();
+        const other = randomUUID();
+        test.live.add(test.mine).add(other);
+        const mineUploader = test.uploader(test.mine);
+        const otherUploader = test.uploader(other);
+        test.advance(10_000);
+        test.addDump(1, 2_000, 'completed', {}, test.mine);
+        test.addDump(2, 2_000, 'completed', {}, other);
+        // The other instance looks first: it takes only its own dump.
+        expect(await otherUploader.onProcessGone()).toBe(1);
+        expect(test.posted.map((post) => post.files.upload_file_minidump)).toEqual([
+            `${uuid(2)}.dmp`,
+        ]);
+        expect(await mineUploader.onProcessGone()).toBe(1);
+        expect(test.posted.map((post) => post.files.upload_file_minidump)).toEqual([
+            `${uuid(2)}.dmp`,
+            `${uuid(1)}.dmp`,
+        ]);
+    });
+
     it('takes over a claim left by a process that is gone', async () => {
         const test = setup();
         test.addDump(1, 60_000);
@@ -554,7 +647,7 @@ describe('NativeUploader', () => {
         test.addDump(1, 60_000);
         const uploader = test.uploader();
         test.advance(10_000);
-        test.addDump(2, 2_000);
+        test.addDump(2, 2_000, 'completed', {}, test.mine);
         expect(await uploader.onProcessGone()).toBe(1);
         expect(test.posted).toHaveLength(1);
         expect(test.posted[0].files.upload_file_minidump).toBe(`${uuid(2)}.dmp`);
@@ -570,7 +663,7 @@ describe('NativeUploader', () => {
         const stop = uploader.watch();
         try {
             await new Promise((resolve) => setTimeout(resolve, 100));
-            test.addDump(3, 0);
+            test.addDump(3, 0, 'completed', {}, test.mine);
             const deadline = Date.now() + 5_000;
             while (!test.posted.length && Date.now() < deadline) {
                 await new Promise((resolve) => setTimeout(resolve, 50));

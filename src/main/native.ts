@@ -13,6 +13,9 @@ import type { ResolvedNativeOptions } from './options';
 
 export const ELECTRON_ENDPOINT_PATH = '/post/electron/v2/crash.php';
 
+/** The run that wrote a dump, so the SDK sends it with that run's recording. */
+export const RUN_CRASH_KEY = 'bugsplat.run';
+
 /** Crash keys the SDK owns; user-supplied `extra`/`globalExtra` may not set them. */
 const SDK_OWNED_KEYS = new Set([...RESERVED_KEYS, 'bugsplat.sdk']);
 
@@ -58,6 +61,8 @@ export interface NativeStartContext {
     version: string;
     sdkVersion: string;
     native: ResolvedNativeOptions;
+    /** Set when the SDK uploads the dumps: each process's dumps then name the run. */
+    runId?: string;
 }
 
 export function buildCrashReporterOptions(
@@ -78,6 +83,7 @@ export function buildCrashReporterOptions(
             product: context.application,
             version: context.version,
             'bugsplat.sdk': `@bugsplat/electron/${context.sdkVersion}`,
+            ...(context.runId ? { [RUN_CRASH_KEY]: context.runId } : {}),
         },
     };
 }

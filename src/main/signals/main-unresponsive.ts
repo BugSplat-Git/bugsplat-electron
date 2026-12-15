@@ -8,7 +8,10 @@ import watchdogSource from 'virtual:main-watchdog-worker';
 import type { Logger } from '../../shared/logger';
 import type { BugSplatElectron } from '../client';
 import { readBreadcrumbDirectory } from '../breadcrumb-journal';
+import { breadcrumbsDirectoryOf } from '../breadcrumbs';
+import { replayDirectoryOf } from '../replay';
 import { readReplayDirectory } from '../replay-segments';
+import { isRunId } from '../runs';
 import {
     DEFAULT_HANG_SETTINGS,
     MAIN_HANG_REPORT_INTERVAL_MS,
@@ -65,23 +68,23 @@ let claims = 0;
 export const PENDING_REPLAY_WINDOW_MS = 120_000;
 
 /**
- * At the next launch, the recording the hung run left (moved aside by replay at
- * `init()`), if that run wrote it and it was last written shortly before the pending file.
+ * At the next launch, the recording the hung run left in its run directory, if it was last
+ * written shortly before the pending file.
  */
 async function previousRunReplay(
     client: BugSplatElectron,
     claim: string,
     runId: string | undefined,
 ): Promise<BugSplatAttachment[]> {
-    const previous = client.replay?.previousDirectory;
-    if (!previous || !runId) {
+    const runs = client.runs;
+    if (!runs || !client.replay || !isRunId(runId)) {
         return [];
     }
     const written = (await fs.stat(claim).catch(() => null))?.mtimeMs;
     if (written === undefined) {
         return [];
     }
-    return readReplayDirectory(previous, {
+    return readReplayDirectory(replayDirectoryOf(runs.directoryOf(runId)), {
         newestBetween: [written - PENDING_REPLAY_WINDOW_MS, written + 5000],
         runId,
     });
@@ -91,13 +94,19 @@ async function previousRunReplay(
 async function previousRunBreadcrumbs(
     client: BugSplatElectron,
     claim: string,
+    runId: string | undefined,
 ): Promise<BugSplatAttachment[]> {
-    const previous = client.breadcrumbs?.previousDirectory;
-    const written = previous ? (await fs.stat(claim).catch(() => null))?.mtimeMs : undefined;
-    if (!previous || written === undefined) {
+    const runs = client.runs;
+    if (!runs || !client.breadcrumbs?.directory || !isRunId(runId)) {
         return [];
     }
-    return readBreadcrumbDirectory(previous, { until: written + 1000 });
+    const written = (await fs.stat(claim).catch(() => null))?.mtimeMs;
+    if (written === undefined) {
+        return [];
+    }
+    return readBreadcrumbDirectory(breadcrumbsDirectoryOf(runs.directoryOf(runId)), {
+        until: written + 1000,
+    });
 }
 
 /**
@@ -151,7 +160,7 @@ export async function postPendingHang(
                     : undefined;
             const breadcrumbs =
                 postedFrom === 'next-launch'
-                    ? await previousRunBreadcrumbs(client, claim)
+                    ? await previousRunBreadcrumbs(client, claim, session.replayRunId)
                     : undefined;
             await client.report({
                 kind: 'crash',
@@ -261,7 +270,7 @@ export function installMainUnresponsive(
         pendingPath: deps.pendingPath,
         replayDirectory: client.replay?.directory,
         breadcrumbsDirectory: client.breadcrumbs?.directory,
-        replayRunId: client.replay?.runId,
+        replayRunId: client.runs?.runId,
     };
 
     let worker: WatchdogWorker;

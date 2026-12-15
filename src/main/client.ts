@@ -16,6 +16,7 @@ import type { FetchLike, PendingReport, ResolvedOptions } from './options';
 import { mergeReportOptions, runBeforePost } from './report';
 import type { NativeUploader } from './native-upload';
 import type { ReplayController } from './replay';
+import type { RunRegistry } from './runs';
 import { injectFetch, readFileAttachments } from './transport';
 
 export interface MainPostOptions extends BugSplatOptions {
@@ -83,6 +84,8 @@ export class BugSplatElectron extends BugSplat {
     dumpsCarryBreadcrumbs = false;
     /** @internal Set by `init()` to leave a breadcrumb for every error report sent. */
     onErrorReported: ((error: Error, origin: ReportOrigin) => void) | null = null;
+    /** @internal Set by `init()`: this run's directory and the runs that are over. */
+    runs: RunRegistry | null = null;
     private additionalFilePaths: string[];
     private readonly deps: ClientDeps;
 

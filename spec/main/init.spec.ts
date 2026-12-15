@@ -90,6 +90,13 @@ describe('init', () => {
                 expect.stringMatching(/crashDumps[\\/]bugsplat-replay$/),
             );
             expect(client.nativeUploader).not.toBeNull();
+            // Every process's dumps name the run, so each is sent with its own run's recording.
+            expect(startOptions().globalExtra?.['bugsplat.run']).toBe(client.runs?.runId);
+        });
+
+        it('names no run in the crash keys when Crashpad uploads', () => {
+            init({ database: 'fred', main: quiet, logger: null });
+            expect(startOptions().globalExtra).not.toHaveProperty('bugsplat.run');
         });
 
         it('uploads dumps itself with breadcrumbs alone', () => {

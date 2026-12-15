@@ -5,6 +5,7 @@ import { detectCapabilities } from './capabilities';
 import { BugSplatElectron } from './client';
 import { IdentityStore } from './identity-store';
 import { NativeExtrasSync, startNative } from './native';
+import { currentRunId } from './runs';
 import { join } from 'node:path';
 import {
     resolveOptions,
@@ -125,6 +126,7 @@ export function init(options: BugSplatElectronOptions): BugSplatElectron {
                 version: resolved.version,
                 sdkVersion: SDK_VERSION,
                 native: sdkUpload ? { ...resolved.native, uploadToServer: false } : resolved.native,
+                runId: sdkUpload ? currentRunId() : undefined,
             },
             logger,
         );
