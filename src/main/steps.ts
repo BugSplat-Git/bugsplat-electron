@@ -19,7 +19,7 @@ import { usesSdkNativeUpload } from './options';
 import { installReplay, replayDirectoryOf, replayPreloadPath } from './replay';
 import { readReplayDirectory } from './replay-segments';
 import { createFetch } from './transport';
-import { RunRegistry } from './runs';
+import { RunRegistry, currentRunId } from './runs';
 
 /** Setup steps run by `init()` after the native reporter and main-process handlers. */
 export function defaultSteps(): InitStep[] {
@@ -89,11 +89,16 @@ export function defaultSteps(): InitStep[] {
                 }
                 if (runs.claim()) {
                     client.runs = runs;
-                    // A run that quits leaves nothing behind; one that crashes or is killed keeps
-                    // its directory for the next launch.
-                    app.on('quit', () => runs.end());
+                    // A run that quits leaves nothing behind, unless a child process's crash
+                    // is still waiting for its dump; one that crashes or is killed keeps its
+                    // directory for the next launch.
+                    app.on('quit', () => runs.end(client.nativeUploader?.preserving ?? false));
                 }
-                runs.sweep();
+                // With the SDK sending dumps, runs that are over are removed only once their
+                // recordings were kept for the dumps they left.
+                if (!(client.nativeStarted && usesSdkNativeUpload(options) && options.native)) {
+                    runs.sweep();
+                }
             },
         },
 
@@ -128,6 +133,12 @@ export function defaultSteps(): InitStep[] {
                         id: 'bugsplat-replay',
                     });
                 }
+            },
+        },
+
+        {
+            name: 'native crash upload',
+            run: ({ client, options, logger }) => {
                 if (!client.nativeStarted || !usesSdkNativeUpload(options) || !options.native) {
                     return;
                 }
@@ -141,15 +152,22 @@ export function defaultSteps(): InitStep[] {
                     rateLimit: options.native.rateLimit,
                     fetch: createFetch(options.transport),
                     logger,
-                    currentReplay: () => replay.attachments(),
-                    runId: runs.runId,
-                    isRunLive: (runId) => runs.isLive(runId),
-                    runReplay: (runId) =>
-                        readReplayDirectory(replayDirectoryOf(runs.directoryOf(runId)), { runId }),
+                    currentReplay: async () => (replay ? replay.attachments() : []),
+                    runId: runs?.runId ?? currentRunId(),
+                    isRunLive: (runId) => runs?.isLive(runId) ?? false,
+                    runReplay: async (runId) =>
+                        runs
+                            ? readReplayDirectory(replayDirectoryOf(runs.directoryOf(runId)), {
+                                  runId,
+                              })
+                            : [],
                 });
                 client.nativeUploader = uploader;
                 // Before anything waits on the network, so an early exit can't lose it.
-                void uploader.keepEarlierReplays().catch(() => undefined);
+                void uploader
+                    .keepEarlierReplays()
+                    .catch(() => undefined)
+                    .finally(() => runs?.sweep());
                 void app
                     .whenReady()
                     .then(() => {

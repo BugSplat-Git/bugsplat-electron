@@ -86,6 +86,17 @@ describe('RunRegistry', () => {
         expect(existsSync(crashed.directory)).toBe(true);
     });
 
+    it('can leave its directory at quit for a crash still being handled', () => {
+        const root = mkdtempSync(join(tmpdir(), 'bugsplat-runs-'));
+        const { liveness } = fakeLocks();
+        const run = new RunRegistry({ root, logger: logger(), runId: randomUUID(), liveness });
+        run.claim();
+        run.end(true);
+        expect(existsSync(run.directory)).toBe(true);
+        const next = new RunRegistry({ root, logger: logger(), runId: randomUUID(), liveness });
+        expect(next.isLive(run.runId)).toBe(false);
+    });
+
     it('keeps only the newest dead runs within the age limit', () => {
         const root = mkdtempSync(join(tmpdir(), 'bugsplat-runs-'));
         const { liveness, crash } = fakeLocks();

@@ -240,6 +240,7 @@ export class NativeUploader {
     private readonly attempted = new Set<string>();
     /** The run each dump was written by (`null`: none named), read once per dump. */
     private readonly runIds = new Map<string, string | null>();
+    private waiting = 0;
     /** Entries pruned this run: never brought back from another instance's copy. */
     private readonly pruned = new Set<string>();
     private chain: Promise<unknown> = Promise.resolve();
@@ -349,6 +350,23 @@ export class NativeUploader {
 
     /** A child process went away: send its dump, if one appears, with the current recording. */
     async onProcessGone(): Promise<number> {
+        this.waiting += 1;
+        try {
+            return await this.sendGoneProcessDump();
+        } finally {
+            this.waiting -= 1;
+        }
+    }
+
+    /**
+     * Whether a child process went away and its dump has not been kept with its recording yet:
+     * a run that quits now must leave its directory for a later launch to take it from.
+     */
+    get preserving(): boolean {
+        return this.waiting > 0;
+    }
+
+    private async sendGoneProcessDump(): Promise<number> {
         await this.loaded;
         const since = Math.max(this.launchedAt, this.now() - 5_000);
         const deadline = this.now() + NATIVE_UPLOAD_LIMITS.processGoneWaitMs;
@@ -512,7 +530,8 @@ export class NativeUploader {
      * database never mixes its files with this one's: the first rename wins.
      */
     private async keepReplay(id: string, recording: readonly BugSplatAttachment[]): Promise<void> {
-        if (await this.keptReplay(id)) {
+        // Nothing to keep (or it couldn't be read): a later pass may still find it.
+        if (!recording.length || (await this.keptReplay(id))) {
             return;
         }
         const staging = join(this.replayStaging, `${id}.${process.pid}-${randomUUID()}`);
