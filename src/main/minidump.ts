@@ -50,6 +50,10 @@ export function readMinidumpUploadInfo(data: Uint8Array): MinidumpUploadInfo | n
                 return [];
             }
             const count = view.getUint32(where.rva, true);
+            // Checked before the array is allocated: a corrupt count could exhaust memory.
+            if (where.rva + 4 + count * 8 > data.byteLength) {
+                throw new RangeError('dictionary out of bounds');
+            }
             return Array.from({ length: count }, (_, i) => {
                 const entry = where.rva + 4 + i * 8;
                 return [text(view.getUint32(entry, true)), text(view.getUint32(entry + 4, true))];
