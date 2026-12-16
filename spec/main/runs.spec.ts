@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
     RUN_LIMITS,
+    RUN_LOCK_FILE,
     RunRegistry,
     currentRunId,
     isRunId,
@@ -170,6 +171,15 @@ describe('osRunLiveness', () => {
         child.kill('SIGKILL');
         await exited;
         expect(liveness.isLive(directory)).toBe(false);
+    });
+
+    it('treats a Linux lock that was cut short as no lock', () => {
+        const directory = mkdtempSync(join(tmpdir(), 'bugsplat-run-'));
+        const liveness = osRunLiveness('linux');
+        for (const text of ['', '{"pid":12']) {
+            writeFileSync(join(directory, RUN_LOCK_FILE), text);
+            expect(liveness.isLive(directory)).toBeNull();
+        }
     });
 
     it.runIf(process.platform !== 'linux')('releases its own lock', () => {
