@@ -142,7 +142,12 @@ export function osRunLiveness(platform: NodeJS.Platform = process.platform): Run
                     start?: unknown;
                 };
             } catch (error) {
-                return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : true;
+                // One cut short (a full disk, a power loss) says nothing about its run, so it
+                // counts as none rather than keeping the run alive forever.
+                return error instanceof SyntaxError ||
+                    (error as NodeJS.ErrnoException).code === 'ENOENT'
+                    ? null
+                    : true;
             }
             const pid = Number(owner?.pid);
             if (!Number.isInteger(pid) || pid <= 0) {
