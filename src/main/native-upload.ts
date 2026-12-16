@@ -241,6 +241,9 @@ export class NativeUploader {
     /** The run each dump was written by (`null`: none named), read once per dump. */
     private readonly runIds = new Map<string, string | null>();
     private waiting = 0;
+    /** Dumps whose final state is not on disk yet: their recordings are kept until it is. */
+    private readonly unsaved = new Set<string>();
+    private retrySave: ReturnType<typeof setTimeout> | undefined;
     /** Dumps a process-gone notification has already waited for. */
     private readonly goneDumps = new Set<string>();
     /** A recording could not be written since `keepEarlierReplays()` started. */
@@ -783,10 +786,11 @@ export class NativeUploader {
 
     private async mark(id: string, status: ReportState['status'], runs = 0): Promise<void> {
         this.state.reports[id] = { status, runs, at: this.now() };
-        await this.save();
         if (status !== 'trying') {
-            await this.dropReplay(id);
+            // Its recording is dropped once the final state is on disk, not before.
+            this.unsaved.add(id);
         }
+        await this.save();
     }
 
     private async prune(): Promise<void> {
@@ -813,7 +817,10 @@ export class NativeUploader {
         const kept = await fs.readdir(this.replayRoot).catch(() => [] as string[]);
         for (const id of kept) {
             const report = this.state.reports[id];
-            if (!present.has(id) || (report && report.status !== 'trying')) {
+            if (
+                !this.unsaved.has(id) &&
+                (!present.has(id) || (report && report.status !== 'trying'))
+            ) {
                 await this.dropReplay(id);
             }
         }
@@ -840,11 +847,26 @@ export class NativeUploader {
             ) {
                 await new Promise((resolve) => setTimeout(resolve, 50));
             }
+            const saving = [...this.unsaved];
             await this.merge();
             await fs.writeFile(temporary, JSON.stringify(this.state));
             await fs.rename(temporary, this.deps.statePath);
+            await release();
+            release = null;
+            for (const id of saving) {
+                this.unsaved.delete(id);
+                await this.dropReplay(id);
+            }
         } catch (error) {
             this.deps.logger.warn('cannot record which crash dumps were sent', error);
+            // Try again later, without sending anything again; the recording stays meanwhile.
+            if (this.unsaved.size && !this.retrySave) {
+                this.retrySave = setTimeout(() => {
+                    this.retrySave = undefined;
+                    void this.save();
+                }, NATIVE_UPLOAD_LIMITS.retryDelaysMs.at(-1));
+                this.retrySave.unref?.();
+            }
         } finally {
             await release?.();
         }

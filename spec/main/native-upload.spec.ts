@@ -594,6 +594,29 @@ describe('NativeUploader', () => {
         expect(await test.uploader().keepEarlierReplays()).toBe(true);
     });
 
+    it("keeps a sent dump's recording while its final state can't be saved", async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        test.addDump(2, 120_000);
+        test.writeRun();
+        const statePath = join(test.root, 'native-uploads.json');
+        // The state file can't be replaced while a directory has its name.
+        mkdirSync(statePath);
+        const uploader = test.uploader();
+        await uploader.keepEarlierReplays();
+        expect(await uploader.uploadEarlierDumps()).toBe(2);
+        const kept = join(test.root, 'native-upload-replays');
+        expect(readdirSync(kept).sort()).toEqual([uuid(1), uuid(2)]);
+        rmSync(statePath, { recursive: true });
+        // The next save, for another dump, records all three and drops their recordings.
+        test.addDump(3, 1_000_000);
+        expect(await uploader.uploadEarlierDumps()).toBe(1);
+        expect(
+            Object.values(test.state().reports).map((r) => (r as { status: string }).status),
+        ).toEqual(['sent', 'sent', 'sent']);
+        expect(readdirSync(kept)).toEqual([]);
+    });
+
     it('takes over a claim left by a process that is gone', async () => {
         const test = setup();
         test.addDump(1, 60_000);
