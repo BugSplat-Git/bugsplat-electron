@@ -264,6 +264,31 @@ describe('installNetworkBreadcrumbs', () => {
         expect(calls).toBe(1);
     });
 
+    it('records a request the page sends from the readystatechange event open() fires', () => {
+        const scope = fakeScope();
+        const { open } = scope.XMLHttpRequest.prototype;
+        scope.XMLHttpRequest.prototype.open = function (method: string, url: string) {
+            open.call(this, method, url);
+            this.dispatchEvent(new Event('readystatechange'));
+        };
+        const record = vi.fn();
+        installNetworkBreadcrumbs(scope as never, record);
+        const xhr = new scope.XMLHttpRequest();
+        xhr.addEventListener('readystatechange', () => {
+            if (xhr.readyState === 1) {
+                xhr.send();
+            }
+        });
+        xhr.open('GET', 'https://api.test/a');
+        xhr.finish(500);
+        xhr.open('GET', 'https://api.test/b');
+        xhr.finish(502);
+        expect(record.mock.calls.map(([crumb]) => crumb.message)).toEqual([
+            'Request failed: GET https://api.test/a',
+            'Request failed: GET https://api.test/b',
+        ]);
+    });
+
     it('keeps the earlier request when open() throws', () => {
         const scope = fakeScope();
         const { open } = scope.XMLHttpRequest.prototype;

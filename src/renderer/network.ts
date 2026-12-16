@@ -178,12 +178,22 @@ export function installNetworkBreadcrumbs(
                     target = undefined;
                 }
             }
-            (open as (...a: unknown[]) => void).apply(this, call);
-            // Only once open() succeeded: one that throws leaves the earlier request in place.
-            if (target) {
-                targets.set(this, target);
-            } else {
-                targets.delete(this);
+            // Set before open(), which fires readystatechange at once: a handler may send() there.
+            // An open() that throws leaves the earlier request in place.
+            const previous = targets.get(this);
+            const set = (value: Target | undefined): void => {
+                if (value) {
+                    targets.set(this, value);
+                } else {
+                    targets.delete(this);
+                }
+            };
+            set(target);
+            try {
+                (open as (...a: unknown[]) => void).apply(this, call);
+            } catch (error) {
+                set(previous);
+                throw error;
             }
         });
         swap(prototype, 'send', function (this: XMLHttpRequest, ...args: unknown[]): void {
