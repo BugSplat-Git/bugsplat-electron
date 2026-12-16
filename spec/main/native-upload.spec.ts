@@ -29,7 +29,7 @@ import {
     resolveOptions,
     usesSdkNativeUpload,
 } from '../../src/main/options';
-import { BREADCRUMBS_FILE } from '../../src/main/breadcrumb-journal';
+import { BREADCRUMBS_FILE, JOURNAL_FILES } from '../../src/main/breadcrumb-journal';
 import { RUN_CRASH_KEY } from '../../src/main/native';
 import { REPLAY_MANIFEST, SEGMENT_FILES } from '../../src/main/replay-segments';
 import { buildMinidump } from '../helpers/minidump';
@@ -709,6 +709,58 @@ describe('NativeUploader', () => {
         writeFileSync(join(test.root, 'native-upload-replays.tmp'), '');
         expect(await test.uploader().keepEarlierReplays()).toBe(false);
         rmSync(join(test.root, 'native-upload-replays.tmp'));
+        expect(await test.uploader().keepEarlierReplays()).toBe(true);
+    });
+
+    it('reports a dump it could not read, so runs are not swept yet', async () => {
+        const test = setup();
+        const path = test.addDump(1, 60_000);
+        test.writeRun();
+        chmodSync(path, 0);
+        try {
+            expect(await test.uploader().keepEarlierReplays()).toBe(false);
+        } finally {
+            chmodSync(path, 0o644);
+        }
+        expect(await test.uploader().keepEarlierReplays()).toBe(true);
+    });
+
+    it.each([REPLAY_MANIFEST, SEGMENT_FILES[0]])(
+        'reports a recording whose %s could not be read, so runs are not swept yet',
+        async (file) => {
+            const test = setup();
+            test.addDump(1, 60_000);
+            const path = join(test.writeRun(), file);
+            // A directory in its place: reading it fails, and not because it is missing.
+            rmSync(path);
+            mkdirSync(path);
+            expect(await test.uploader().keepEarlierReplays()).toBe(false);
+            rmSync(path, { recursive: true });
+            test.writeRun();
+            const uploader = test.uploader();
+            expect(await uploader.keepEarlierReplays()).toBe(true);
+            expect(await uploader.uploadEarlierDumps()).toBe(1);
+            expect(test.posted[0].files[SEGMENT_FILES[0]]).toBe(PREVIOUS_SEGMENT);
+        },
+    );
+
+    it('reports breadcrumbs it could not read, so runs are not swept yet', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        const journal = test.journalDirectory(test.earlier);
+        writeJournal(journal, NOW - 3_600_000);
+        // A directory in its place: reading it fails, and not because it is missing.
+        const path = join(journal, JOURNAL_FILES[1]);
+        rmSync(path, { force: true });
+        mkdirSync(path);
+        expect(await test.uploader().keepEarlierReplays()).toBe(false);
+        rmSync(path, { recursive: true });
+        expect(await test.uploader().keepEarlierReplays()).toBe(true);
+    });
+
+    it('does not hold back the sweep for a run that left no recording', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
         expect(await test.uploader().keepEarlierReplays()).toBe(true);
     });
 

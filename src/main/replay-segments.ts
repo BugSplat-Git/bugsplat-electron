@@ -289,9 +289,18 @@ export interface ReadReplayOptions {
     newestBetween?: [number, number];
     /** Attach nothing unless the manifest was written by this run. */
     runId?: string;
+    /** Throw when a file is there but can't be read (too many open files, in use). */
+    throwOnReadError?: boolean;
 }
 
-/** Read a replay directory into attachments. Never throws; `[]` when there is nothing usable. */
+function isMissing(error: unknown): boolean {
+    return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
+}
+
+/**
+ * Read a replay directory into attachments; `[]` when there is nothing usable. Never throws
+ * unless `throwOnReadError` is set.
+ */
 export async function readReplayDirectory(
     directory: string,
     options: ReadReplayOptions = {},
@@ -310,7 +319,12 @@ export async function readReplayDirectory(
             start: NonNullable<ReturnType<typeof segmentStart>>;
         }> = [];
         for (const file of manifest.files) {
-            const read = await fs.readFile(join(directory, file)).catch(() => null);
+            const read = await fs.readFile(join(directory, file)).catch((error: unknown) => {
+                if (options.throwOnReadError && !isMissing(error)) {
+                    throw error;
+                }
+                return null;
+            });
             // A line still being appended (or cut off by a crash) is not valid NDJSON yet.
             const data = read?.subarray(0, read.lastIndexOf(10) + 1);
             const start = data?.byteLength ? segmentStart(data) : null;
@@ -350,7 +364,10 @@ export async function readReplayDirectory(
             },
             ...segments.map(({ file, data }) => ({ filename: file, data })),
         ];
-    } catch {
+    } catch (error) {
+        if (options.throwOnReadError && !isMissing(error)) {
+            throw error;
+        }
         return [];
     }
 }

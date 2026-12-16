@@ -79,7 +79,10 @@ export interface NativeUploaderDeps {
     runId: string;
     /** Whether another run is still going: its dumps are left to it. */
     isRunLive: (runId: string) => boolean;
-    /** The files a dump written by a run that is over carries, from that run's directory. */
+    /**
+     * The files a dump written by a run that is over carries, from that run's directory. Rejects
+     * when they can't be read now, so the run is kept and a later pass tries again.
+     */
     runAttachments: (runId: string, dump: Dump) => Promise<BugSplatAttachment[]>;
     now?: () => number;
     sleep?: (ms: number) => Promise<void>;
@@ -242,7 +245,7 @@ export function buildUploadForm(
 /**
  * What a dump written by a run that is over carries, from that run's directories: its recording,
  * and its breadcrumbs. A main-process dump ends its run and takes all of them; a child process's
- * dump only those up to it, so it doesn't carry what followed.
+ * dump only those up to it, so it doesn't carry what followed. Rejects when a file can't be read.
  */
 export async function readRunAttachments(
     directories: { replay?: string; breadcrumbs?: string },
@@ -250,13 +253,16 @@ export async function readRunAttachments(
     dump: Dump,
 ): Promise<BugSplatAttachment[]> {
     return [
-        ...(directories.replay ? await readReplayDirectory(directories.replay, { runId }) : []),
+        ...(directories.replay
+            ? await readReplayDirectory(directories.replay, { runId, throwOnReadError: true })
+            : []),
         ...(directories.breadcrumbs
             ? await readBreadcrumbDirectory(directories.breadcrumbs, {
                   until:
                       dump.processType === 'browser'
                           ? undefined
                           : dump.mtimeMs + NATIVE_UPLOAD_LIMITS.settleMs,
+                  throwOnReadError: true,
               })
             : []),
     ];
@@ -277,7 +283,7 @@ export class NativeUploader {
     private retrySave: ReturnType<typeof setTimeout> | undefined;
     /** Dumps a process-gone notification has already waited for. */
     private readonly goneDumps = new Set<string>();
-    /** A recording could not be written since `keepEarlierReplays()` started. */
+    /** A dump or its recording could not be read, or kept, since `keepEarlierReplays()` started. */
     private keepFailed = false;
     /** Entries pruned this run: never brought back from another instance's copy. */
     private readonly pruned = new Set<string>();
@@ -498,7 +504,12 @@ export class NativeUploader {
         const result: Dump[] = [];
         for (const dump of dumps) {
             const run = await this.runOf(dump);
-            if (run === undefined || run === 'live') {
+            if (run === undefined) {
+                // Its run is unknown for now, so no run may be removed yet.
+                this.keepFailed = true;
+                continue;
+            }
+            if (run === 'live') {
                 continue;
             }
             result.push(dump);
@@ -518,7 +529,14 @@ export class NativeUploader {
                     if (!(await this.keptReplay(dump.id))) {
                         const recording = await this.deps
                             .runAttachments(runId, dump)
-                            .catch(() => [] as BugSplatAttachment[]);
+                            .catch((error: unknown): BugSplatAttachment[] => {
+                                this.keepFailed = true;
+                                this.deps.logger.warn(
+                                    `cannot read the files for crash dump ${dump.id}`,
+                                    error,
+                                );
+                                return [];
+                            });
                         await this.keepReplay(dump.id, recording);
                     }
                 }

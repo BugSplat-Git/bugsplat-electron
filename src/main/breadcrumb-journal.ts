@@ -305,15 +305,22 @@ export interface ReadBreadcrumbsOptions {
      * that started after it. It is compared through the clock offset in effect at that time.
      */
     until?: number;
+    /** Throw when a file is there but can't be read (too many open files, in use). */
+    throwOnReadError?: boolean;
 }
 
 type JournalFile = { header: JournalHeader; lines: unknown[] };
 
 /** The newest session's journal files, oldest first, with their lines parsed. */
-async function readJournal(directory: string): Promise<JournalFile[]> {
+async function readJournal(directory: string, throwOnReadError = false): Promise<JournalFile[]> {
     const files: JournalFile[] = [];
     for (const name of JOURNAL_FILES) {
-        const text = await fs.readFile(join(directory, name), 'utf8').catch(() => '');
+        const text = await fs.readFile(join(directory, name), 'utf8').catch((error: unknown) => {
+            if (throwOnReadError && (error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+                throw error;
+            }
+            return '';
+        });
         const lines = text.split('\n');
         const header = parseLine(lines[0]) as JournalHeader | null;
         if (header?.format === JOURNAL_FORMAT && header.version === 1) {
@@ -368,7 +375,7 @@ export async function readBreadcrumbDirectory(
     directory: string,
     options: ReadBreadcrumbsOptions = {},
 ): Promise<BugSplatAttachment[]> {
-    const files = await readJournal(directory);
+    const files = await readJournal(directory, options.throwOnReadError);
     if (!files.length) {
         return [];
     }

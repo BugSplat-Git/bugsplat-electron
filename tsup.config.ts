@@ -2,6 +2,7 @@ import { defineConfig, type Options } from 'tsup';
 
 type Plugin = NonNullable<Options['esbuildPlugins']>[number];
 import { readFileSync } from 'node:fs';
+import { rrwebCanvasWorkers } from './tsup.rrweb';
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as {
     version: string;
@@ -115,6 +116,7 @@ export default defineConfig([
         minify: true,
         external: ['electron'],
         noExternal: ['rrweb'],
+        esbuildPlugins: [rrwebCanvasWorkers],
         banner: {
             js: `/*! Includes rrweb ${rrweb.version} (https://github.com/rrweb-io/rrweb), MIT License, Copyright (c) 2018 Contributors (https://github.com/rrweb-io/rrweb/graphs/contributors) */`,
         },
