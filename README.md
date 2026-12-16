@@ -352,7 +352,9 @@ init({
 
 **Native crashes.** Native crash reports carry breadcrumbs too. Electron's `crashReporter` can't attach files to a minidump, so with breadcrumbs on the SDK sends minidumps itself, as described in [Native crashes](#native-crashes-with-replay): **a main-process crash is sent at the next launch, not when it happens.** `breadcrumbs: false` turns breadcrumbs off everywhere and, with replay off too, leaves native uploads to Crashpad.
 
-**On disk.** The main process keeps breadcrumbs in memory and appends them to `breadcrumbs` in the run's directory, `<userData>/bugsplat/runs/<run id>` (see [Several instances](#several-instances)), so a main-process crash doesn't lose them. A report that run left is sent at a later launch with them; a main-process crash takes all of them, and a renderer, GPU or utility crash those up to it. `beforePost` receives the file as an attachment and can remove it.
+**On disk.** The main process keeps breadcrumbs in memory and appends them to `breadcrumbs` in the run's directory, `<userData>/bugsplat/runs/<run id>` (see [Several instances](#several-instances)), so a main-process crash doesn't lose them. A report that run left is sent at a later launch with them; a main-process crash takes all of them, and a renderer, GPU or utility crash those up to it.
+
+**Removing breadcrumbs.** Use `beforeAdd` to change or drop entries: it applies to every kind of report. `beforePost` receives the file as an attachment and can remove it from JavaScript error, feedback, hang and process-gone reports, but native crash reports don't go through `beforePost`.
 
 ## Identity and attributes
 
