@@ -150,7 +150,8 @@ function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: bool
             currentReplay,
             runId,
             isRunLive: (id) => id === runId || live.has(id),
-            runReplay: (id) => readReplayDirectory(runDirectory(id), { runId: id }),
+            runReplay: (id) =>
+                readReplayDirectory(runDirectory(id), { runId: id, throwOnReadError: true }),
             now: () => now,
             sleep: async (ms) => {
                 now += ms;
@@ -605,6 +606,44 @@ describe('NativeUploader', () => {
         writeFileSync(join(test.root, 'native-upload-replays.tmp'), '');
         expect(await test.uploader().keepEarlierReplays()).toBe(false);
         rmSync(join(test.root, 'native-upload-replays.tmp'));
+        expect(await test.uploader().keepEarlierReplays()).toBe(true);
+    });
+
+    it('reports a dump it could not read, so runs are not swept yet', async () => {
+        const test = setup();
+        const path = test.addDump(1, 60_000);
+        test.writeRun();
+        chmodSync(path, 0);
+        try {
+            expect(await test.uploader().keepEarlierReplays()).toBe(false);
+        } finally {
+            chmodSync(path, 0o644);
+        }
+        expect(await test.uploader().keepEarlierReplays()).toBe(true);
+    });
+
+    it.each([REPLAY_MANIFEST, SEGMENT_FILES[0]])(
+        'reports a recording whose %s could not be read, so runs are not swept yet',
+        async (file) => {
+            const test = setup();
+            test.addDump(1, 60_000);
+            const path = join(test.writeRun(), file);
+            // A directory in its place: reading it fails, and not because it is missing.
+            rmSync(path);
+            mkdirSync(path);
+            expect(await test.uploader().keepEarlierReplays()).toBe(false);
+            rmSync(path, { recursive: true });
+            test.writeRun();
+            const uploader = test.uploader();
+            expect(await uploader.keepEarlierReplays()).toBe(true);
+            expect(await uploader.uploadEarlierDumps()).toBe(1);
+            expect(test.posted[0].files[SEGMENT_FILES[0]]).toBe(PREVIOUS_SEGMENT);
+        },
+    );
+
+    it('does not hold back the sweep for a run that left no recording', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
         expect(await test.uploader().keepEarlierReplays()).toBe(true);
     });
 

@@ -72,7 +72,10 @@ export interface NativeUploaderDeps {
     runId: string;
     /** Whether another run is still going: its dumps are left to it. */
     isRunLive: (runId: string) => boolean;
-    /** The files a dump written by a run that is over carries, from that run's directory. */
+    /**
+     * The files a dump written by a run that is over carries, from that run's directory. Rejects
+     * when they can't be read now, so the run is kept and a later pass tries again.
+     */
     runReplay: (runId: string, dump: Dump) => Promise<BugSplatAttachment[]>;
     now?: () => number;
     sleep?: (ms: number) => Promise<void>;
@@ -246,7 +249,7 @@ export class NativeUploader {
     private retrySave: ReturnType<typeof setTimeout> | undefined;
     /** Dumps a process-gone notification has already waited for. */
     private readonly goneDumps = new Set<string>();
-    /** A recording could not be written since `keepEarlierReplays()` started. */
+    /** A dump or its recording could not be read, or kept, since `keepEarlierReplays()` started. */
     private keepFailed = false;
     /** Entries pruned this run: never brought back from another instance's copy. */
     private readonly pruned = new Set<string>();
@@ -463,7 +466,12 @@ export class NativeUploader {
         const result: Dump[] = [];
         for (const dump of dumps) {
             const run = await this.runOf(dump);
-            if (run === undefined || run === 'live') {
+            if (run === undefined) {
+                // Its run is unknown for now, so no run may be removed yet.
+                this.keepFailed = true;
+                continue;
+            }
+            if (run === 'live') {
                 continue;
             }
             result.push(dump);
@@ -480,7 +488,14 @@ export class NativeUploader {
                     if (!(await this.keptReplay(dump.id))) {
                         const recording = await this.deps
                             .runReplay(runId, dump)
-                            .catch(() => [] as BugSplatAttachment[]);
+                            .catch((error: unknown): BugSplatAttachment[] => {
+                                this.keepFailed = true;
+                                this.deps.logger.warn(
+                                    `cannot read the recording for crash dump ${dump.id}`,
+                                    error,
+                                );
+                                return [];
+                            });
                         await this.keepReplay(dump.id, recording);
                     }
                 }

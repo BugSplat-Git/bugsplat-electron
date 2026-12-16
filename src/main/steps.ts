@@ -159,7 +159,10 @@ export function defaultSteps(): InitStep[] {
                     runId: runs.runId,
                     isRunLive: (runId) => runs.isLive(runId),
                     runReplay: (runId) =>
-                        readReplayDirectory(replayDirectoryOf(runs.directoryOf(runId)), { runId }),
+                        readReplayDirectory(replayDirectoryOf(runs.directoryOf(runId)), {
+                            runId,
+                            throwOnReadError: true,
+                        }),
                 });
                 client.nativeUploader = uploader;
                 // Before anything waits on the network, so an early exit can't lose it.
