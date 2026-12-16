@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
+    resolveBreadcrumbs,
     resolveOptions,
     type BugSplatElectronOptions,
     type PendingReport,
@@ -33,6 +34,11 @@ import {
     type WorkerToMain,
 } from '../../src/main/signals/main-watchdog';
 import { createTestClient, postedExceptions } from '../helpers/client';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { BREADCRUMBS_FILE } from '../../src/main/breadcrumb-journal';
+import { BreadcrumbRecorder, breadcrumbsDirectoryOf } from '../../src/main/breadcrumbs';
+import { RunRegistry } from '../../src/main/runs';
 
 /** The session a pending report was written by (what the worker saves next to the report). */
 const savedSession = (overrides: Partial<HangSession> = {}): HangSession => ({
@@ -506,6 +512,90 @@ describe('postPendingHang (next launch)', () => {
             plan: 'old',
             'bugsplat.postedFrom': 'next-launch',
             'bugsplat.stackStatus': 'timeout',
+        });
+    });
+
+    describe("with the hung run's breadcrumbs (replay off)", () => {
+        /** A run directory for this launch, and a hung run's journal beside it. */
+        const runsWithHungJournal = () => {
+            const root = mkdtempSync(join(tmpdir(), 'bugsplat-runs-'));
+            const runs = new RunRegistry({
+                root,
+                logger: { log: vi.fn(), warn: vi.fn(), error: vi.fn() },
+                runId: randomUUID(),
+                liveness: { acquire: () => () => undefined, isLive: () => false },
+            });
+            runs.claim();
+            const hungRun = randomUUID();
+            const journal = breadcrumbsDirectoryOf(runs.directoryOf(hungRun));
+            mkdirSync(journal, { recursive: true });
+            const entry = (seq: number, message: string, timeMs: number) =>
+                JSON.stringify({
+                    kind: 'breadcrumb',
+                    seq,
+                    timeMs,
+                    lastTimeMs: timeMs,
+                    repeat: 1,
+                    level: 'info',
+                    category: 'ui',
+                    message,
+                });
+            const now = Date.now();
+            writeFileSync(
+                join(journal, 'breadcrumbs-0.ndjson'),
+                [
+                    JSON.stringify({
+                        kind: 'header',
+                        format: 'bugsplat-breadcrumbs-journal',
+                        version: 1,
+                        generation: 0,
+                        sdkVersion: '1.2.3',
+                        sessionStartMs: now - 600_000,
+                    }),
+                    entry(1, 'before the hang', now - 60_000),
+                    entry(2, 'after the hang was saved', now + 60_000),
+                    '',
+                ].join('\n'),
+            );
+            return { runs, hungRun };
+        };
+        const breadcrumbMessages = async (body: FormData) => {
+            const file = body.get(BREADCRUMBS_FILE) as Blob | null;
+            if (!file) {
+                return null;
+            }
+            return (await file.text())
+                .trim()
+                .split('\n')
+                .slice(1)
+                .map((line) => (JSON.parse(line) as { message: string }).message);
+        };
+
+        it("attaches only the saved run's entries up to the hang, never this run's", async () => {
+            const { client, lastBody } = createTestClient();
+            const { runs, hungRun } = runsWithHungJournal();
+            const current = new BreadcrumbRecorder();
+            current.configure(resolveBreadcrumbs(undefined), {
+                sdkVersion: '1.2.3',
+                logger: client.logger,
+                directory: breadcrumbsDirectoryOf(runs.directory),
+            });
+            current.add('breadcrumb', 'this run');
+            client.runs = runs;
+            client.breadcrumbs = current;
+            const path = pendingFile(hang(savedSession({ replayRunId: hungRun })));
+            expect(await postPendingHang(client, path, 'next-launch', client.logger)).toBe(1);
+            expect(await breadcrumbMessages(lastBody())).toEqual(['before the hang']);
+        });
+
+        it('attaches none when breadcrumbs are off', async () => {
+            const { client, lastBody } = createTestClient();
+            const { runs, hungRun } = runsWithHungJournal();
+            client.runs = runs;
+            client.breadcrumbs = null;
+            const path = pendingFile(hang(savedSession({ replayRunId: hungRun })));
+            expect(await postPendingHang(client, path, 'next-launch', client.logger)).toBe(1);
+            expect(await breadcrumbMessages(lastBody())).toBeNull();
         });
     });
 
