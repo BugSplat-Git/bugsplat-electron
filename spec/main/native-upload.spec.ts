@@ -263,6 +263,20 @@ describe('readMinidumpUploadInfo', () => {
         expect(readMinidumpUploadInfo(dump.subarray(0, dump.length - 40))).toBeNull();
         expect(readMinidumpUploadInfo(new TextEncoder().encode('MDMP not really'))).toBeNull();
     });
+
+    it('rejects a corrupt entry count without allocating for it', () => {
+        const dump = buildMinidump({ process: parameters });
+        const view = new DataView(dump.buffer, dump.byteOffset, dump.byteLength);
+        const info = view.getUint32(view.getUint32(12, true) + 8, true);
+        view.setUint32(view.getUint32(info + 40, true), 4_000_000, true);
+        const from = vi.spyOn(Array, 'from');
+        try {
+            expect(readMinidumpUploadInfo(dump)).toBeNull();
+            expect(from).not.toHaveBeenCalled();
+        } finally {
+            from.mockRestore();
+        }
+    });
 });
 
 describe('upload request', () => {
