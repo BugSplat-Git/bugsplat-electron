@@ -305,6 +305,8 @@ export interface ReadBreadcrumbsOptions {
      * that started after it. It is compared through the clock offset in effect at that time.
      */
     until?: number;
+    /** As `until`, but already on the session clock the entries are stamped with. */
+    untilSessionMs?: number;
     /** Throw when a file is there but can't be read (too many open files, in use). */
     throwOnReadError?: boolean;
 }
@@ -381,9 +383,11 @@ export async function readBreadcrumbDirectory(
     }
     const session = files[files.length - 1].header;
     const until =
-        options.until === undefined
-            ? undefined
-            : toSessionTime(options.until, clockReadings(files));
+        options.untilSessionMs !== undefined
+            ? options.untilSessionMs
+            : options.until === undefined
+              ? undefined
+              : toSessionTime(options.until, clockReadings(files));
     if (until !== undefined && session.sessionStartMs > until) {
         return [];
     }

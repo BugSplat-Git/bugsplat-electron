@@ -113,13 +113,17 @@ async function previousRunBreadcrumbs(
     if (!runs || !client.breadcrumbs?.directory || !isRunId(runId)) {
         return [];
     }
-    const written = await writtenAt(claim, session);
+    const directory = breadcrumbsDirectoryOf(runs.directoryOf(runId));
+    // The session time saved with the report is on the journal's own clock; a file time is a
+    // wall-clock time, which the journal maps through the clock offsets it recorded.
+    if (session.sessionMs !== undefined) {
+        return readBreadcrumbDirectory(directory, { untilSessionMs: session.sessionMs + 1000 });
+    }
+    const written = (await fs.stat(claim).catch(() => null))?.mtimeMs;
     if (written === undefined) {
         return [];
     }
-    return readBreadcrumbDirectory(breadcrumbsDirectoryOf(runs.directoryOf(runId)), {
-        until: written + 1000,
-    });
+    return readBreadcrumbDirectory(directory, { until: written + 1000 });
 }
 
 /**

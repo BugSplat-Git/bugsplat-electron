@@ -519,7 +519,8 @@ describe('postPendingHang (next launch)', () => {
 
     describe("with the hung run's breadcrumbs (replay off)", () => {
         /** A run directory for this launch, and a hung run's journal beside it. */
-        const runsWithHungJournal = () => {
+        /** `wallAheadMs`: the journal saw the wall clock this far ahead of the session clock. */
+        const runsWithHungJournal = (wallAheadMs?: number) => {
             const root = mkdtempSync(join(tmpdir(), 'bugsplat-runs-'));
             const runs = new RunRegistry({
                 root,
@@ -553,13 +554,16 @@ describe('postPendingHang (next launch)', () => {
                         generation: 0,
                         sdkVersion: '1.2.3',
                         sessionStartMs: now - 600_000,
+                        ...(wallAheadMs === undefined
+                            ? {}
+                            : { clockAtMs: now - 600_000, clockOffsetMs: wallAheadMs }),
                     }),
                     entry(1, 'before the hang', now - 60_000),
                     entry(2, 'after the hang was saved', now + 60_000),
                     '',
                 ].join('\n'),
             );
-            return { runs, hungRun };
+            return { runs, hungRun, now };
         };
         const breadcrumbMessages = async (body: FormData) => {
             const file = body.get(BREADCRUMBS_FILE) as Blob | null;
@@ -586,6 +590,24 @@ describe('postPendingHang (next launch)', () => {
             client.runs = runs;
             client.breadcrumbs = current;
             const path = pendingFile(hang(savedSession({ replayRunId: hungRun })));
+            expect(await postPendingHang(client, path, 'next-launch', client.logger)).toBe(1);
+            expect(await breadcrumbMessages(lastBody())).toEqual(['before the hang']);
+        });
+
+        it('cuts at the session time saved with the report, on the journal clock', async () => {
+            const { client, lastBody } = createTestClient();
+            // The wall clock ran an hour ahead of the session clock: a wall-clock cutoff would
+            // be mapped an hour back and keep nothing.
+            const { runs, hungRun, now } = runsWithHungJournal(3_600_000);
+            const current = new BreadcrumbRecorder();
+            current.configure(resolveBreadcrumbs(true), {
+                sdkVersion: '1.2.3',
+                logger: client.logger,
+                directory: breadcrumbsDirectoryOf(runs.directory),
+            });
+            client.runs = runs;
+            client.breadcrumbs = current;
+            const path = pendingFile(hang(savedSession({ replayRunId: hungRun, sessionMs: now })));
             expect(await postPendingHang(client, path, 'next-launch', client.logger)).toBe(1);
             expect(await breadcrumbMessages(lastBody())).toEqual(['before the hang']);
         });
