@@ -203,7 +203,13 @@ export async function listDumps(databasePath: string): Promise<Dump[]> {
                 continue;
             }
             const path = join(databasePath, directory, name);
-            const stat = await fs.stat(path).catch(() => null);
+            // Gone since the listing: skip it. Any other error is thrown, as for the listing.
+            const stat = await fs.stat(path).catch((error: NodeJS.ErrnoException) => {
+                if (error?.code === 'ENOENT') {
+                    return null;
+                }
+                throw error;
+            });
             if (stat?.isFile()) {
                 dumps.set(match[1].toLowerCase(), {
                     id: match[1].toLowerCase(),
@@ -297,6 +303,8 @@ export class NativeUploader {
     private retrySave: ReturnType<typeof setTimeout> | undefined;
     /** Dumps a process-gone notification has already waited for. */
     private readonly goneDumps = new Set<string>();
+    /** Dumps of this run held back because their files couldn't be kept: the run stays. */
+    private readonly withheld = new Set<string>();
     /** Entries pruned this run: never brought back from another instance's copy. */
     private readonly pruned = new Set<string>();
     private chain: Promise<unknown> = Promise.resolve();
@@ -393,12 +401,17 @@ export class NativeUploader {
 
     private async uploadNewDumps(): Promise<void> {
         await this.loaded;
-        const dumps = (await listDumps(this.deps.databasePath)).filter(
-            (dump) =>
-                dump.mtimeMs >= this.launchedAt &&
-                this.isPending(dump.id) &&
-                !this.busy.has(dump.id),
-        );
+        const dumps: Dump[] = [];
+        for (const dump of await listDumps(this.deps.databasePath)) {
+            if (!this.isPending(dump.id) || this.busy.has(dump.id)) {
+                continue;
+            }
+            // Written this run: after launch, or named by this run's id (the wall clock may
+            // have gone back since launch).
+            if (dump.mtimeMs >= this.launchedAt || (await this.runOf(dump)) === 'self') {
+                dumps.push(dump);
+            }
+        }
         for (const dump of await this.takeable(dumps)) {
             await this.enqueue(dump);
         }
@@ -419,7 +432,7 @@ export class NativeUploader {
      * a run that quits now must leave its directory for a later launch to take it from.
      */
     get preserving(): boolean {
-        return this.waiting > 0;
+        return this.waiting > 0 || this.withheld.size > 0;
     }
 
     private async sendGoneProcessDump(): Promise<number> {
@@ -428,13 +441,17 @@ export class NativeUploader {
         const deadline = this.now() + NATIVE_UPLOAD_LIMITS.processGoneWaitMs;
         let sent = 0;
         while (this.now() < deadline) {
-            const listed = (await listDumps(this.deps.databasePath)).filter(
-                (dump) =>
-                    dump.mtimeMs >= since && this.isPending(dump.id) && !this.busy.has(dump.id),
-            );
             const dumps: Dump[] = [];
-            for (const dump of listed) {
-                if ((await this.runOf(dump)) !== 'live') {
+            for (const dump of await listDumps(this.deps.databasePath)) {
+                if (!this.isPending(dump.id) || this.busy.has(dump.id)) {
+                    continue;
+                }
+                const run = await this.runOf(dump);
+                // A dump of this run that looks older than the launch was written after the
+                // wall clock went back.
+                const recent =
+                    dump.mtimeMs >= since || (dump.mtimeMs < this.launchedAt && run === 'self');
+                if (recent && run !== 'live') {
                     dumps.push(dump);
                 }
             }
@@ -535,7 +552,9 @@ export class NativeUploader {
             }
             if (run === 'self') {
                 mine.push(dump);
-            } else if (run !== null) {
+                continue;
+            }
+            if (run !== null) {
                 earlier.push({
                     dump: { ...dump, processType: this.processTypes.get(dump.id) },
                     runId: run,
@@ -544,7 +563,17 @@ export class NativeUploader {
             }
             result.push(dump);
         }
-        await this.keepCurrentReplay(mine);
+        // This run's dumps go only once their files are kept; one that couldn't be is held
+        // back for another pass, and the run directory stays at quit for a later launch.
+        const failed = await this.keepCurrentReplay(mine);
+        for (const dump of mine) {
+            if (failed.has(dump.id)) {
+                this.withheld.add(dump.id);
+            } else {
+                this.withheld.delete(dump.id);
+                result.push(dump);
+            }
+        }
         if (earlier.length) {
             await this.preparing(async () => {
                 for (const { dump, runId } of earlier) {
@@ -578,8 +607,9 @@ export class NativeUploader {
      * Save the recording as it is now for each dump in the batch, before any of them waits
      * behind an upload while later activity replaces it.
      */
-    private keepCurrentReplay(dumps: readonly Dump[]): Promise<void> {
-        return this.preparing(async () => {
+    private async keepCurrentReplay(dumps: readonly Dump[]): Promise<Set<string>> {
+        const failed = new Set<string>();
+        await this.preparing(async () => {
             const fresh: Dump[] = [];
             for (const dump of dumps) {
                 if (!(await this.keptReplay(dump.id))) {
@@ -590,9 +620,12 @@ export class NativeUploader {
                 const recording = await this.deps
                     .currentAttachments(dump)
                     .catch(() => [] as BugSplatAttachment[]);
-                await this.keepReplay(dump.id, recording);
+                if (!(await this.keepReplay(dump.id, recording))) {
+                    failed.add(dump.id);
+                }
             }
         });
+        return failed;
     }
 
     /**
@@ -633,15 +666,20 @@ export class NativeUploader {
         }
         const staging = join(this.replayStaging, `${id}.${process.pid}-${randomUUID()}`);
         try {
-            await fs.mkdir(staging, { recursive: true });
+            // Owner-only, as in the run directory: screenshots and breadcrumbs stay private
+            // to the user through the rename.
+            await fs.mkdir(staging, { recursive: true, mode: 0o700 });
             for (const [index, attachment] of recording.entries()) {
-                await fs.writeFile(join(staging, String(index)), attachment.data as Uint8Array);
+                await fs.writeFile(join(staging, String(index)), attachment.data as Uint8Array, {
+                    mode: 0o600,
+                });
             }
             await fs.writeFile(
                 join(staging, 'files.json'),
                 JSON.stringify(recording.map((attachment) => attachment.filename)),
+                { mode: 0o600 },
             );
-            await fs.mkdir(this.replayRoot, { recursive: true });
+            await fs.mkdir(this.replayRoot, { recursive: true, mode: 0o700 });
             await fs.rename(staging, this.replayDirectory(id)).catch(async (error: unknown) => {
                 if (!(await this.keptReplay(id))) {
                     throw error;
@@ -740,19 +778,22 @@ export class NativeUploader {
             return false;
         }
         this.attempted.add(dump.id);
-        const last = this.state.lastAttemptAt;
-        if (
-            this.deps.rateLimit &&
-            last !== undefined &&
-            this.now() - last < NATIVE_UPLOAD_LIMITS.rateLimitIntervalMs
-        ) {
-            this.deps.logger.log(
-                `crash dump ${dump.id} was not sent: rateLimit allows one an hour`,
-            );
-            await this.mark(dump.id, 'skipped', runs - 1);
-            return false;
+        if (this.deps.rateLimit) {
+            const reserved = await this.reserveAttempt();
+            if (reserved === 'unknown') {
+                // The shared state couldn't be read or written: try at a later launch.
+                return false;
+            }
+            if (reserved === 'limited') {
+                this.deps.logger.log(
+                    `crash dump ${dump.id} was not sent: rateLimit allows one an hour`,
+                );
+                await this.mark(dump.id, 'skipped', runs - 1);
+                return false;
+            }
+        } else {
+            this.state.lastAttemptAt = this.now();
         }
-        this.state.lastAttemptAt = this.now();
         await this.mark(dump.id, 'trying', runs);
         const carries = this.deps.carries ?? { replay: true, breadcrumbs: true };
         // Kept at an earlier launch, maybe under other settings: only what is still on goes.
@@ -922,6 +963,46 @@ export class NativeUploader {
     private save(): Promise<void> {
         const run = this.saving.then(() => this.write());
         this.saving = run;
+        return run;
+    }
+
+    /**
+     * With `rateLimit`: check the hour since the last attempt and record this one in one step
+     * under the state lock, so two instances sharing the database can't both upload within it.
+     */
+    private reserveAttempt(): Promise<'reserved' | 'limited' | 'unknown'> {
+        const run = this.saving.then(async () => {
+            let release: (() => Promise<void>) | null = null;
+            const temporary = `${this.deps.statePath}.${process.pid}.tmp`;
+            try {
+                while (
+                    !(release = await tryLock(
+                        `${this.deps.statePath}.lock`,
+                        NATIVE_UPLOAD_LIMITS.stateLockStaleMs,
+                    ))
+                ) {
+                    await new Promise((resolve) => setTimeout(resolve, 50));
+                }
+                await this.merge();
+                const last = this.state.lastAttemptAt;
+                if (
+                    last !== undefined &&
+                    this.now() - last < NATIVE_UPLOAD_LIMITS.rateLimitIntervalMs
+                ) {
+                    return 'limited' as const;
+                }
+                this.state.lastAttemptAt = this.now();
+                await fs.writeFile(temporary, JSON.stringify(this.state));
+                await fs.rename(temporary, this.deps.statePath);
+                return 'reserved' as const;
+            } catch (error) {
+                this.deps.logger.warn('cannot reserve a rate-limited upload attempt', error);
+                return 'unknown' as const;
+            } finally {
+                await release?.();
+            }
+        });
+        this.saving = run.then(() => undefined);
         return run;
     }
 

@@ -115,8 +115,12 @@ export function urlWithoutQuery(url: string): string {
             end -= 1;
         }
         const cleaned = stripped.slice(start, end);
+        const base = cleaned.split(/[?#]/)[0];
+        // For http(s), ws(s), ftp and file the parser takes any run of slashes or backslashes
+        // after the scheme, even one or none, as the start of the host.
         const [, prefix = '', authority, path] =
-            /^((?:[a-z][\w+.-]*:)?[\\/]{2})?([^/\\]*)(.*)$/is.exec(cleaned.split(/[?#]/)[0])!;
+            /^((?:https?|wss?|ftp|file):[\\/]*)([^/\\]*)(.*)$/is.exec(base) ??
+            /^((?:[a-z][\w+.-]*:)?[\\/]{2})?([^/\\]*)(.*)$/is.exec(base)!;
         // Credentials end at the last `@` of the authority: a password may contain `@` too.
         return prefix + authority.slice(authority.lastIndexOf('@') + 1) + path;
     }

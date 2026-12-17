@@ -78,6 +78,13 @@ describe('urlWithoutQuery', () => {
         expect(urlWithoutQuery('//alice:secret@example.com:invalid/api')).toBe(
             '//example.com:invalid/api',
         );
+        // One slash, or none, after a special scheme.
+        expect(urlWithoutQuery('https:/alice:secret@example.com:invalid/api')).toBe(
+            'https:/example.com:invalid/api',
+        );
+        expect(urlWithoutQuery('https:alice:secret@example.com:invalid/api')).toBe(
+            'https:example.com:invalid/api',
+        );
         // Paths and relative URLs are left alone.
         expect(urlWithoutQuery('/@scope/pkg?x=1')).toBe('/@scope/pkg');
     });

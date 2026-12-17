@@ -6,6 +6,7 @@ import {
     mkdtempSync,
     readFileSync,
     readdirSync,
+    statSync,
     utimesSync,
     writeFileSync,
 } from 'node:fs';
@@ -595,6 +596,22 @@ describe('NativeUploader', () => {
         expect(readFileSync(claim, 'utf8')).toBe(`${process.pid} another-instance`);
     });
 
+    it.skipIf(process.platform === 'win32')(
+        'keeps the copy of a recording private to the user',
+        async () => {
+            const test = setup();
+            test.addDump(1, 60_000);
+            test.writeRun();
+            expect(await test.uploader().keepEarlierReplays()).toBe(true);
+            const root = join(test.root, 'native-upload-replays');
+            expect(statSync(root).mode & 0o777).toBe(0o700);
+            expect(statSync(join(root, uuid(1))).mode & 0o777).toBe(0o700);
+            for (const name of readdirSync(join(root, uuid(1)))) {
+                expect(statSync(join(root, uuid(1), name)).mode & 0o777).toBe(0o600);
+            }
+        },
+    );
+
     it('keeps one whole recording per dump when two instances keep it at once', async () => {
         const test = setup();
         test.addDump(1, 60_000);
@@ -762,6 +779,25 @@ describe('NativeUploader', () => {
         },
     );
 
+    it.skipIf(process.platform === 'win32')(
+        'stops, and removes nothing, when a listed dump cannot be looked at',
+        async () => {
+            const test = setup();
+            test.addDump(1, 60_000);
+            test.writeRun();
+            const folder = join(test.database, 'completed');
+            // Listed, but its files can't be looked at: stat fails with EACCES.
+            chmodSync(folder, 0o444);
+            try {
+                await expect(test.uploader().keepEarlierReplays()).rejects.toThrow();
+            } finally {
+                chmodSync(folder, 0o755);
+            }
+            expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+            expect(test.posted[0].files[REPLAY_FILE]).toBe(test.previous());
+        },
+    );
+
     it('reports a dump it could not read, so runs are not swept yet', async () => {
         const test = setup();
         const path = test.addDump(1, 60_000);
@@ -861,6 +897,42 @@ describe('NativeUploader', () => {
         expect(test.posted).toHaveLength(1);
     });
 
+    it('sends a dump of this run written after the wall clock went back past the launch', async () => {
+        const test = setup();
+        const uploader = test.uploader();
+        test.advance(-3_600_000);
+        test.addDump(2, 2_000, 'completed', {}, test.mine);
+        expect(await uploader.onProcessGone()).toBe(1);
+        expect(test.posted[0].files[REPLAY_FILE]).toBe('{"current":true}');
+    });
+
+    it("holds back this run's dump, and keeps the run, until its files can be kept", async () => {
+        const test = setup();
+        const uploader = test.uploader();
+        test.advance(10_000);
+        test.addDump(2, 2_000, 'completed', {}, test.mine);
+        // Where files are staged is taken by a file: nothing can be kept.
+        writeFileSync(join(test.root, 'native-upload-replays.tmp'), '');
+        expect(await uploader.onProcessGone()).toBe(0);
+        expect(test.posted).toHaveLength(0);
+        // A run that quits now keeps its directory for a later launch.
+        expect(uploader.preserving).toBe(true);
+        rmSync(join(test.root, 'native-upload-replays.tmp'));
+        // The watcher's next scan sends it.
+        const stop = uploader.watch();
+        try {
+            const deadline = Date.now() + 5_000;
+            while (!test.posted.length && Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+        } finally {
+            stop();
+        }
+        expect(test.posted).toHaveLength(1);
+        expect(test.posted[0].files[REPLAY_FILE]).toBe('{"current":true}');
+        expect(uploader.preserving).toBe(false);
+    });
+
     it('sends a dump written during the run as soon as it appears', async () => {
         const test = setup();
         mkdirSync(join(test.database, 'completed'), { recursive: true });
@@ -907,6 +979,18 @@ describe('NativeUploader', () => {
         test.advance(NATIVE_UPLOAD_LIMITS.rateLimitIntervalMs);
         test.addDump(3, 1_000);
         expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+    });
+
+    it('with rateLimit, sends one dump an hour across two instances sharing the database', async () => {
+        const test = setup({ rateLimit: true });
+        test.addDump(1, 60_000);
+        test.addDump(2, 120_000);
+        const sent = await Promise.all([
+            test.uploader().uploadEarlierDumps(),
+            test.uploader(randomUUID()).uploadEarlierDumps(),
+        ]);
+        expect(sent[0] + sent[1]).toBe(1);
+        expect(test.posted).toHaveLength(1);
     });
 
     it('with rateLimit, makes one attempt, without retries, and leaves the dump for later', async () => {
