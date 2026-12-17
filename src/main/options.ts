@@ -3,6 +3,7 @@ import type { IpcMainEvent, IpcMainInvokeEvent, Session } from 'electron';
 import type { IdentityPatch } from '../shared/identity';
 import type { Logger } from '../shared/logger';
 import type { ReportOrigin } from '../shared/protocol';
+import { BSR1, maxSlotsFor } from './replay-ring';
 
 export type GoneReason =
     | 'clean-exit'
@@ -123,37 +124,22 @@ export type BeforePostHook = (
 export type TrustSender = (event: IpcMainInvokeEvent | IpcMainEvent) => boolean;
 
 export interface ReplayOptions {
-    /** How often rrweb starts a new segment with a full snapshot. Two segments are kept. Default 15000. */
-    checkoutEveryMs?: number;
-    /** Size cap per segment file; events past it are dropped until the next checkout. Default 5 MB. */
-    maxSegmentBytes?: number;
-    /** Default `true`. */
-    maskAllInputs?: boolean;
-    /** Text in matching elements is replaced with `*`. */
-    maskTextSelector?: string;
-    maskTextClass?: string;
-    /** Matching elements are recorded as empty placeholders of the same size. */
-    blockSelector?: string;
-    blockClass?: string;
-    /** Record `<canvas>` content as sampled images. Default `false` (canvases replay blank). */
-    recordCanvas?: boolean;
-    /** Embed same-origin images in the recording so they show in the player. Default `true`. */
-    inlineImages?: boolean;
-    /** Record fonts the page loads with the `FontFace` API. Default `true`. */
-    collectFonts?: boolean;
+    /** Milliseconds between screenshots. Default 1000 (one a second), at least 100. */
+    intervalMs?: number;
+    /** Screenshots kept: the newest replace the oldest. Default 20, at most 120. */
+    frameCount?: number;
+    /** Space for one JPEG, in KB. Default 96 (4 to 1024). A larger frame is re-encoded smaller or skipped. */
+    slotCapacityKB?: number;
+    /** Screenshots are scaled so their long edge is at most this many pixels. Default 640 (64 to 4096). */
+    maxSize?: number;
 }
 
 export interface ResolvedReplayOptions {
-    checkoutEveryMs: number;
-    maxSegmentBytes: number;
-    maskAllInputs: boolean;
-    maskTextSelector?: string;
-    maskTextClass?: string;
-    blockSelector?: string;
-    blockClass?: string;
-    recordCanvas: boolean;
-    inlineImages: boolean;
-    collectFonts: boolean;
+    intervalMs: number;
+    frameCount: number;
+    /** Bytes. */
+    slotCapacity: number;
+    maxSize: number;
 }
 
 export interface BugSplatElectronOptions {
@@ -194,8 +180,9 @@ export interface BugSplatElectronOptions {
      */
     experimentalMainProcessHangs?: boolean;
     /**
-     * Opt-in, default `false`. Record the focused window's DOM with rrweb, keep the last 15 to 30
-     * seconds on disk and attach it to crash, error and hang reports the SDK sends.
+     * Opt-in, default `false`. Take a screenshot of the focused window once a second, keep the
+     * last 20 and attach them to crash, error and hang reports. Screenshots show everything on
+     * screen, including what people type: pause it around sensitive screens with `pauseReplay()`.
      */
     replay?: boolean | ReplayOptions;
     transport?: TransportOption;
@@ -284,9 +271,6 @@ function clampInteger(
     return Math.min(max, Math.max(min, Math.round(value)));
 }
 
-const optionalString = (value: unknown): string | undefined =>
-    typeof value === 'string' && value ? value : undefined;
-
 export function resolveReplay(
     value: boolean | ReplayOptions | undefined,
 ): false | ResolvedReplayOptions {
@@ -294,22 +278,18 @@ export function resolveReplay(
         return false;
     }
     const options = value === true ? {} : value;
+    const slotCapacity =
+        clampInteger(
+            options.slotCapacityKB,
+            96,
+            BSR1.minSlotCapacity / 1024,
+            BSR1.maxSlotCapacity / 1024,
+        ) * 1024;
     return {
-        checkoutEveryMs: clampInteger(options.checkoutEveryMs, 15_000, 1000, 600_000),
-        maxSegmentBytes: clampInteger(
-            options.maxSegmentBytes,
-            5 * 1024 * 1024,
-            64 * 1024,
-            100 * 1024 * 1024,
-        ),
-        maskAllInputs: options.maskAllInputs !== false,
-        maskTextSelector: optionalString(options.maskTextSelector),
-        maskTextClass: optionalString(options.maskTextClass),
-        blockSelector: optionalString(options.blockSelector),
-        blockClass: optionalString(options.blockClass),
-        recordCanvas: options.recordCanvas === true,
-        inlineImages: options.inlineImages !== false,
-        collectFonts: options.collectFonts !== false,
+        intervalMs: clampInteger(options.intervalMs, 1000, 100, 60_000),
+        frameCount: clampInteger(options.frameCount, 20, 1, maxSlotsFor(slotCapacity)),
+        slotCapacity,
+        maxSize: clampInteger(options.maxSize, 640, 64, 4096),
     };
 }
 

@@ -8,7 +8,7 @@ import watchdogSource from 'virtual:main-watchdog-worker';
 import type { Logger } from '../../shared/logger';
 import type { BugSplatElectron } from '../client';
 import { replayDirectoryOf } from '../replay';
-import { readReplayDirectory } from '../replay-segments';
+import { readReplayDirectory } from '../replay-ring';
 import { isRunId } from '../runs';
 import {
     DEFAULT_HANG_SETTINGS,
@@ -62,12 +62,10 @@ export function defaultPendingHangPath(): string {
 
 let claims = 0;
 
-/** How long before the pending file was written the hung run's recording may have stopped. */
-export const PENDING_REPLAY_WINDOW_MS = 120_000;
-
 /**
  * The recording the hung run left in its run directory (read at the next launch, or by another
- * instance sharing userData), if it was last written shortly before the pending file.
+ * instance sharing userData), unless it went on recording after the pending file was written:
+ * then the run recovered and the recording no longer shows the hang.
  */
 async function previousRunReplay(
     client: BugSplatElectron,
@@ -83,7 +81,7 @@ async function previousRunReplay(
         return [];
     }
     return readReplayDirectory(replayDirectoryOf(runs.directoryOf(runId)), {
-        newestBetween: [written - PENDING_REPLAY_WINDOW_MS, written + 5000],
+        newestBefore: written + 5000,
         runId,
     });
 }

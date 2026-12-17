@@ -1,39 +1,43 @@
 import type { BugSplatAttachment } from 'bugsplat';
-import {
-    BrowserWindow,
-    app,
-    ipcMain,
-    type IpcMainEvent,
-    type IpcMainInvokeEvent,
-    type WebContents,
-} from 'electron';
+import { BrowserWindow, app, type NativeImage } from 'electron';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Logger } from '../shared/logger';
-import {
-    CHANNELS,
-    type ReplayControlMessage,
-    type ReplayReadyResponse,
-    type ReplayRecordConfig,
-} from '../shared/protocol';
 import type { ResolvedReplayOptions } from './options';
-import { SegmentWriter } from './replay-segments';
+import { REPLAY_FILE, ReplayRing } from './replay-ring';
 import type { RunRegistry } from './runs';
 
-export const RRWEB_VERSION: string = __RRWEB_VERSION__;
+/** JPEG quality of each screenshot, and of the second try when one doesn't fit its slot. */
+export const JPEG_QUALITY = 60;
+export const FALLBACK_JPEG_QUALITY = 30;
 
-/** Absolute path of the replay preload (`dist/replay.js`), next to the main bundle. */
-export const replayPreloadPath: string = join(__dirname, 'replay.js');
+/** The window surface replay needs; a `BrowserWindow` has it. */
+export interface CaptureWindow {
+    isDestroyed(): boolean;
+    isVisible(): boolean;
+    isMinimized(): boolean;
+    webContents: {
+        capturePage(): Promise<NativeImage>;
+        executeJavaScript(code: string): Promise<unknown>;
+    };
+}
 
 export interface ReplayDeps {
     directory: string;
-    /** The run the recording belongs to (`RunRegistry.runId`). */
+    /** The run the recording belongs to (`RunRegistry.runId`), written as its session id. */
     runId: string;
+    sdkVersion: string;
     logger: Logger;
-    ipcMain: Pick<typeof ipcMain, 'on' | 'handle' | 'removeHandler' | 'removeListener'>;
     app: Pick<typeof app, 'on' | 'removeListener'>;
-    focused: () => WebContents | null;
-    trust: (event: IpcMainEvent | IpcMainInvokeEvent) => boolean;
+    focused: () => CaptureWindow | null;
+    windows: () => CaptureWindow[];
+    /** Unix milliseconds. */
+    now: () => number;
+    sessionStartMs: number;
+    setInterval: (fn: () => void, ms: number) => unknown;
+    clearInterval: (handle: unknown) => void;
+    setTimeout: (fn: () => void, ms: number) => unknown;
+    clearTimeout: (handle: unknown) => void;
 }
 
 /** The recording of a run: `replay` in its run directory. */
@@ -41,49 +45,56 @@ export function replayDirectoryOf(runDirectory: string): string {
     return join(runDirectory, 'replay');
 }
 
-function alive(contents: WebContents | null | undefined): contents is WebContents {
+function usable(window: CaptureWindow | null | undefined): window is CaptureWindow {
     try {
-        return !!contents && !contents.isDestroyed();
+        return !!window && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
     } catch {
         return false;
     }
 }
 
 /**
- * Owns the recording: one window at a time records (the focused one, or the first to load),
- * its rrweb events arrive over IPC and are appended to the segment files here, so they survive
- * a renderer crash. Switching windows, pausing and resuming restart recording, and each restart
- * begins a new segment with a full snapshot, so segments never mix windows.
+ * Owns the recording: a screenshot of the focused window (or the window focused last, while the
+ * app is in the background) every `intervalMs`, scaled and saved as JPEG into a BSR1 ring. The
+ * ring is also kept in `bugsplat-replay.bsr` in the run's directory, updated with every frame,
+ * so it is on disk when the main process crashes. Hidden and minimized windows are skipped, and
+ * so is a screenshot identical to the previous one.
  */
 export class ReplayController {
-    readonly writer: SegmentWriter;
-    private active: WebContents | null = null;
-    private readonly ready = new WeakSet<WebContents>();
-    private readonly watched = new WeakSet<WebContents>();
+    readonly ring: ReplayRing;
     private paused = false;
-    private readonly config: ReplayRecordConfig;
+    private timer: unknown = null;
+    private capturing = false;
+    private failing = false;
+    /** Windows whose renderer hasn't answered the last check yet. */
+    private readonly busy = new WeakSet<CaptureWindow['webContents']>();
+    private lastFocused: CaptureWindow | null = null;
+    private previous: Buffer | null = null;
+    private uninstall: (() => void) | null = null;
 
     constructor(
         readonly options: ResolvedReplayOptions,
         private readonly deps: ReplayDeps,
     ) {
-        this.writer = new SegmentWriter({
-            directory: deps.directory,
-            rrwebVersion: RRWEB_VERSION,
-            checkoutEveryMs: options.checkoutEveryMs,
-            maxSegmentBytes: options.maxSegmentBytes,
-            logger: deps.logger,
-            runId: deps.runId,
-        });
-        const { maxSegmentBytes: _cap, ...config } = options;
-        this.config = config;
+        this.ring = new ReplayRing(
+            {
+                slotCount: options.frameCount,
+                slotCapacity: options.slotCapacity,
+                intervalMs: options.intervalMs,
+                maxSize: options.maxSize,
+                sessionStartMs: deps.sessionStartMs,
+                sdkVersion: deps.sdkVersion,
+                runId: deps.runId,
+            },
+            deps.logger,
+        );
     }
 
     get directory(): string {
         return this.deps.directory;
     }
 
-    /** Written into the manifest; a hang report saved for the next launch carries it too. */
+    /** Written into the recording; a hang report saved for the next launch carries it too. */
     get runId(): string {
         return this.deps.runId;
     }
@@ -92,44 +103,37 @@ export class ReplayController {
         return this.paused;
     }
 
-    /** @internal */
-    get activeContents(): WebContents | null {
-        return this.active;
-    }
-
-    /** Create the directory; it is this run's own, so nothing in it is another run's. */
+    /** Create the directory and the file the recording is kept in. */
     prepareDirectory(): void {
         try {
             mkdirSync(this.deps.directory, { recursive: true });
         } catch (error) {
             this.deps.logger.warn(`replay: cannot prepare ${this.deps.directory}`, error);
+            return;
         }
+        this.ring.openFile(join(this.deps.directory, REPLAY_FILE));
     }
 
     install(): () => void {
-        const { ipcMain: ipc, app: appRef } = this.deps;
-        const onFocus = (_event: unknown, focused: { webContents?: WebContents }): void => {
-            if (alive(focused?.webContents) && this.ready.has(focused.webContents)) {
-                this.activate(focused.webContents);
-            }
+        const onFocus = (_event: unknown, window: CaptureWindow): void => {
+            this.lastFocused = window;
         };
-        ipc.handle(CHANNELS.replayReady, this.onReady);
-        ipc.on(CHANNELS.replayEvents, this.onEvents);
-        appRef.on('browser-window-focus', onFocus as never);
-        return () => {
-            ipc.removeHandler(CHANNELS.replayReady);
-            ipc.removeListener(CHANNELS.replayEvents, this.onEvents);
-            appRef.removeListener('browser-window-focus', onFocus as never);
+        this.deps.app.on('browser-window-focus', onFocus as never);
+        this.start();
+        this.uninstall = () => {
+            this.deps.app.removeListener('browser-window-focus', onFocus as never);
+            this.stop();
         };
+        return this.uninstall;
     }
 
+    /** Stop taking screenshots; the ones already taken are kept. */
     pause(): void {
         if (this.paused) {
             return;
         }
         this.paused = true;
-        this.writer.interrupt();
-        this.control(this.active, false);
+        this.stop();
     }
 
     resume(): void {
@@ -137,87 +141,138 @@ export class ReplayController {
             return;
         }
         this.paused = false;
-        if (alive(this.active) && this.ready.has(this.active)) {
-            this.control(this.active, true);
+        if (this.uninstall) {
+            this.start();
         }
     }
 
+    /** The recording, copied from memory; `[]` before the first screenshot. */
     attachments(): Promise<BugSplatAttachment[]> {
-        return this.writer.attachments();
+        return Promise.resolve(
+            this.ring.frameCount
+                ? [{ filename: REPLAY_FILE, data: new Uint8Array(this.ring.snapshot()) }]
+                : [],
+        );
     }
 
-    private readonly onReady = (event: IpcMainInvokeEvent): ReplayReadyResponse | null => {
+    /** Stop for good and close the file (the recording stays on disk). */
+    close(): void {
+        this.uninstall?.();
+        this.uninstall = null;
+        this.ring.closeFile();
+    }
+
+    /** @internal Take one screenshot now. */
+    async capture(): Promise<void> {
+        if (this.paused || this.capturing) {
+            return;
+        }
+        const window = this.target();
+        if (!window) {
+            return;
+        }
+        this.capturing = true;
         try {
-            if (!this.deps.trust(event)) {
-                return null;
+            if (!(await this.responsive(window))) {
+                return;
             }
-            const contents = event.sender;
-            this.ready.add(contents);
-            this.watch(contents);
-            const focused = this.deps.focused();
-            if (!alive(this.active) || focused === contents) {
-                this.activate(contents, false);
+            // Stamped before the page is read back and encoded, as the other SDKs do.
+            const time = this.deps.now();
+            const image = await window.webContents.capturePage();
+            if (this.paused || image.isEmpty()) {
+                return;
             }
-            return { config: this.config, record: !this.paused && this.active === contents };
+            this.store(image, time);
+            this.failing = false;
         } catch (error) {
-            this.deps.logger.error('replay: ready handler failed', error);
-            return null;
-        }
-    };
-
-    private readonly onEvents = (event: IpcMainEvent, lines: unknown): void => {
-        // The active WebContents can have navigated to a page the app does not trust, and its
-        // subframes share it as sender, so trust is checked for every batch.
-        if (
-            this.paused ||
-            event.sender !== this.active ||
-            !Array.isArray(lines) ||
-            !this.deps.trust(event)
-        ) {
-            return;
-        }
-        this.writer.append(lines);
-    };
-
-    private activate(contents: WebContents, notify = true): void {
-        if (contents === this.active) {
-            return;
-        }
-        const previous = this.active;
-        this.active = contents;
-        this.writer.interrupt();
-        this.control(previous, false);
-        if (notify && !this.paused) {
-            this.control(contents, true);
+            // A window closing or a renderer gone mid-capture; the next tick tries again.
+            if (!this.failing) {
+                this.deps.logger.log('replay: screenshot failed', error);
+            }
+            this.failing = true;
+        } finally {
+            this.capturing = false;
         }
     }
 
-    private watch(contents: WebContents): void {
-        if (this.watched.has(contents)) {
-            return;
+    /**
+     * Whether the window's renderer runs JavaScript within one interval. A screenshot of a busy
+     * renderer can keep Chromium from ever finding it unresponsive, which would hide the hang
+     * from BugSplat, so none is taken until it answers again.
+     */
+    private async responsive(window: CaptureWindow): Promise<boolean> {
+        const contents = window.webContents;
+        if (this.busy.has(contents)) {
+            return false;
         }
-        this.watched.add(contents);
+        this.busy.add(contents);
+        let timer: unknown;
+        const answered = contents.executeJavaScript('0').then(
+            () => {
+                this.busy.delete(contents);
+                return true;
+            },
+            () => {
+                this.busy.delete(contents);
+                return false;
+            },
+        );
+        const late = new Promise<false>((resolve) => {
+            timer = this.deps.setTimeout(() => resolve(false), this.options.intervalMs);
+        });
         try {
-            contents.once('destroyed', () => {
-                if (this.active === contents) {
-                    this.active = null;
-                    this.writer.interrupt();
-                }
-            });
-        } catch {
-            return;
+            return await Promise.race([answered, late]);
+        } finally {
+            this.deps.clearTimeout(timer);
         }
     }
 
-    private control(contents: WebContents | null, record: boolean): void {
-        if (!alive(contents)) {
+    private store(image: NativeImage, time: number): void {
+        const { width, height } = image.getSize();
+        const longEdge = Math.max(width, height);
+        const max = this.options.maxSize;
+        const scaled =
+            longEdge > max
+                ? image.resize({
+                      width: Math.max(1, Math.round((width * max) / longEdge)),
+                      height: Math.max(1, Math.round((height * max) / longEdge)),
+                      quality: 'good',
+                  })
+                : image;
+        let jpeg = scaled.toJPEG(JPEG_QUALITY);
+        if (jpeg.length > this.options.slotCapacity) {
+            jpeg = scaled.toJPEG(FALLBACK_JPEG_QUALITY);
+        }
+        if (this.previous?.equals(jpeg)) {
             return;
         }
-        try {
-            const message: ReplayControlMessage = { record };
-            contents.send(CHANNELS.replayControl, message);
-        } catch (error) {
-            this.deps.logger.warn('replay: cannot reach a renderer', error);
+        const size = scaled.getSize();
+        if (this.ring.add(jpeg, size.width, size.height, time)) {
+            this.previous = jpeg;
+        }
+    }
+
+    private target(): CaptureWindow | null {
+        const focused = this.deps.focused();
+        if (usable(focused)) {
+            return focused;
+        }
+        if (usable(this.lastFocused)) {
+            return this.lastFocused;
+        }
+        return this.deps.windows().find(usable) ?? null;
+    }
+
+    private start(): void {
+        if (this.timer === null) {
+            this.timer = this.deps.setInterval(() => void this.capture(), this.options.intervalMs);
+        }
+    }
+
+    private stop(): void {
+        if (this.timer !== null) {
+            this.deps.clearInterval(this.timer);
+            this.timer = null;
         }
     }
 }
@@ -225,17 +280,32 @@ export class ReplayController {
 export function installReplay(
     options: ResolvedReplayOptions,
     logger: Logger,
-    trust: ReplayDeps['trust'],
     run: Pick<RunRegistry, 'directory' | 'runId'>,
+    sdkVersion: string,
 ): ReplayController {
     const replay = new ReplayController(options, {
         directory: replayDirectoryOf(run.directory),
         runId: run.runId,
+        sdkVersion,
         logger,
-        ipcMain,
         app,
-        focused: () => BrowserWindow.getFocusedWindow()?.webContents ?? null,
-        trust,
+        focused: () => BrowserWindow.getFocusedWindow(),
+        windows: () => BrowserWindow.getAllWindows(),
+        now: Date.now,
+        sessionStartMs: Date.now(),
+        setInterval: (fn, ms) => {
+            const timer = setInterval(fn, ms);
+            // Screenshots never keep the app alive.
+            timer.unref?.();
+            return timer;
+        },
+        clearInterval: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
+        setTimeout: (fn, ms) => {
+            const timer = setTimeout(fn, ms);
+            timer.unref?.();
+            return timer;
+        },
+        clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
     });
     replay.prepareDirectory();
     replay.install();

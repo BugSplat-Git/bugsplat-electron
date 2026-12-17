@@ -1,443 +1,421 @@
-import { mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { installIpc } from '../../src/main/ipc';
-import { resolveOptions, resolveReplay } from '../../src/main/options';
+import { resolveOptions, resolveReplay, type ResolvedReplayOptions } from '../../src/main/options';
 import {
-    REPLAY_MANIFEST,
-    SEGMENT_FILES,
-    SegmentWriter,
-    parseManifest,
+    FALLBACK_JPEG_QUALITY,
+    JPEG_QUALITY,
+    ReplayController,
+    replayDirectoryOf,
+    type CaptureWindow,
+} from '../../src/main/replay';
+import {
+    BSR1,
+    REPLAY_FILE,
+    ReplayRing,
+    crc32,
+    dataOffset,
     readReplayDirectory,
-} from '../../src/main/replay-segments';
-import { randomUUID } from 'node:crypto';
-import { ReplayController, replayDirectoryOf } from '../../src/main/replay';
+    readRing,
+    ringSize,
+    uuidBytes,
+    type RingConfig,
+} from '../../src/main/replay-ring';
 import { RunRegistry, type RunLiveness } from '../../src/main/runs';
 import { buildMainHangReport, serializePendingHang } from '../../src/main/signals/main-watchdog';
 import { postPendingHang } from '../../src/main/signals/main-unresponsive';
 import { CHANNELS } from '../../src/shared/protocol';
 import { createTestClient } from '../helpers/client';
 
-const [SEG0, SEG1] = SEGMENT_FILES;
 const tempDir = (prefix = 'bugsplat-replay-') => mkdtempSync(join(tmpdir(), prefix));
-const meta = (width = 1280, height = 720, timestamp = 1) =>
-    JSON.stringify({ type: 4, data: { href: 'app://x', width, height }, timestamp });
-const full = (timestamp = 2) =>
-    JSON.stringify({ type: 2, data: { node: {}, initialOffset: {} }, timestamp });
-const incremental = (n: number) =>
-    JSON.stringify({ type: 3, data: { source: 1, n }, timestamp: n });
 const logger = () => ({ log: vi.fn(), warn: vi.fn(), error: vi.fn() });
+const jpeg = (label: string, size = 100) => {
+    const bytes = Buffer.alloc(size, 0x20);
+    bytes.write(`\xff\xd8${label}`, 'latin1');
+    return bytes;
+};
 
-function writer(maxSegmentBytes = 5 * 1024 * 1024) {
-    const directory = join(tempDir(), 'replay');
-    const log = logger();
-    const segments = new SegmentWriter({
-        directory,
-        rrwebVersion: '2.3.1',
-        checkoutEveryMs: 15000,
-        maxSegmentBytes,
-        logger: log,
-    });
-    const read = (file: string) => readFileSync(join(directory, file), 'utf8');
-    const lines = (file: string) => read(file).split('\n').filter(Boolean);
-    const manifest = () => JSON.parse(read(REPLAY_MANIFEST));
-    return { segments, directory, log, read, lines, manifest };
+function ringConfig(overrides: Partial<RingConfig> = {}): RingConfig {
+    return {
+        slotCount: 3,
+        slotCapacity: 4096,
+        intervalMs: 1000,
+        maxSize: 640,
+        sessionStartMs: 1_796_650_000_000,
+        sdkVersion: '1.2.3',
+        runId: randomUUID(),
+        ...overrides,
+    };
 }
 
-describe('SegmentWriter', () => {
-    it('starts a segment at each Meta event and alternates the two fixed files', async () => {
-        const { segments, lines, manifest } = writer();
-        segments.append([meta(), full(), incremental(1)]);
-        segments.append([incremental(2)]);
-        await segments.flush();
-        expect(lines(SEG0)).toEqual([meta(), full(), incremental(1), incremental(2)]);
-        expect(manifest()).toEqual({
-            version: 1,
-            sdk: 'electron',
-            format: 'rrweb',
-            rrwebVersion: '2.3.1',
-            checkoutEveryMs: 15000,
-            width: 1280,
-            height: 720,
-            files: [SEG0],
-        });
-
-        segments.append([incremental(3), meta(800, 600), full(), incremental(4)]);
-        await segments.flush();
-        expect(lines(SEG0).at(-1)).toBe(incremental(3));
-        expect(lines(SEG1)).toEqual([meta(800, 600), full(), incremental(4)]);
-        expect(manifest()).toMatchObject({ width: 800, height: 600, files: [SEG0, SEG1] });
-
-        segments.append([meta(), full()]);
-        await segments.flush();
-        expect(lines(SEG0)).toEqual([meta(), full()]);
-        expect(manifest().files).toEqual([SEG1, SEG0]);
+describe('BSR1 ring', () => {
+    it('uses the zlib CRC-32', () => {
+        expect(crc32(Buffer.from('123456789'))).toBe(0xcbf43926);
+        expect(crc32(Buffer.from('6789'), crc32(Buffer.from('12345')))).toBe(0xcbf43926);
     });
 
-    it('drops events that arrive before the first full snapshot and malformed lines', async () => {
-        const { segments, lines } = writer();
-        segments.append([incremental(1)]);
-        segments.append([meta(), 42, '{"type":3}\n{"type":3}', 'not json', full()]);
-        await segments.flush();
-        expect(lines(SEG0)).toEqual([meta(), full()]);
-        expect(segments.manifest()?.files).toEqual([SEG0]);
-    });
-
-    it('stops appending after an interruption until recording restarts with a snapshot', async () => {
-        const { segments, lines, manifest } = writer();
-        segments.append([meta(), full(), incremental(1)]);
-        segments.interrupt();
-        segments.append([incremental(2)]);
-        segments.append([meta(), full()]);
-        await segments.flush();
-        expect(lines(SEG0)).toEqual([meta(), full(), incremental(1)]);
-        expect(lines(SEG1)).toEqual([meta(), full()]);
-        expect(manifest().files).toEqual([SEG0, SEG1]);
-    });
-
-    it('caps a segment, notes it in the manifest and recovers at the next checkout', async () => {
-        const cap = Buffer.byteLength(meta() + full() + incremental(1)) + 3;
-        const { segments, lines, manifest, log } = writer(cap);
-        segments.append([meta(), full(), incremental(1), incremental(2), incremental(3)]);
-        await segments.flush();
-        expect(lines(SEG0)).toEqual([meta(), full(), incremental(1)]);
-        expect(manifest().truncated).toEqual([SEG0]);
-        expect(log.warn).toHaveBeenCalledTimes(1);
-
-        segments.append([meta(), full()]);
-        await segments.flush();
-        expect(manifest().truncated).toEqual([SEG0]);
-        segments.append([meta(), full()]);
-        await segments.flush();
-        expect(manifest().truncated).toBeUndefined();
-    });
-
-    it('keeps the previous recording when a full snapshot is over the limit', async () => {
-        const cap = Buffer.byteLength(meta() + full()) + 2;
-        const { segments, lines, manifest, log } = writer(cap);
-        segments.append([meta(), full()]);
-        const huge = JSON.stringify({ type: 2, data: { node: 'x'.repeat(cap) }, timestamp: 3 });
-        segments.append([meta(), huge, incremental(4)]);
-        segments.append([meta(), huge]);
-        await segments.flush();
-        expect(lines(SEG0)).toEqual([meta(), full()]);
-        expect(manifest().files).toEqual([SEG0]);
-        expect(log.warn).toHaveBeenCalledTimes(2);
-    });
-
-    it('attaches the manifest and the segments under the shared names', async () => {
-        const { segments } = writer();
-        expect(await segments.attachments()).toEqual([]);
-        segments.append([meta(), full()]);
-        segments.append([meta(), full(), incremental(1)]);
-        const attachments = await segments.attachments();
-        expect(attachments.map((a) => a.filename)).toEqual([REPLAY_MANIFEST, SEG0, SEG1]);
-        const text = new TextDecoder().decode(attachments[2].data as Uint8Array);
-        expect(text).toBe(`${meta()}\n${full()}\n${incremental(1)}\n`);
-    });
-});
-
-describe('replay files on disk', () => {
-    it('ignores manifests that are not rrweb manifests and files outside the two slots', () => {
-        expect(parseManifest('nope')).toBeNull();
-        expect(parseManifest('{"version":1,"format":"frames","files":[]}')).toBeNull();
+    it('writes the header the other SDKs write', () => {
+        const config = ringConfig({ slotCount: 20, slotCapacity: 96 * 1024 });
+        const ring = new ReplayRing(config);
+        const b = ring.blob;
+        expect(b.length).toBe(4096 + 20 * 96 * 1024);
+        expect(ringSize(20, 96 * 1024)).toBe(b.length);
+        expect(b.toString('ascii', 0, 8)).toBe('BSREPLAY');
+        expect([b.readUInt16LE(8), b.readUInt16LE(10)]).toEqual([1, 0]);
         expect(
-            parseManifest('{"version":1,"format":"rrweb","files":["../x",' + `"${SEG1}"]}`)?.files,
-        ).toEqual([SEG1]);
+            [12, 16, 20, 24, 28, 32, 36, 40, 44, 52].map((offset) => b.readUInt32LE(offset)),
+        ).toEqual([128, 20, 96 * 1024, 128, 32, 4096, b.length, 1, 1000, 0]);
+        expect([b.readUInt16LE(48), b.readUInt16LE(50)]).toEqual([640, 640]);
+        expect(b.readBigInt64LE(56)).toBe(1_796_650_000_000_000n);
+        expect(b.toString('utf8', 64, 80).replace(/\0+$/, '')).toBe('electron');
+        expect(b.toString('utf8', 80, 96).replace(/\0+$/, '')).toBe('1.2.3');
+        expect(b.subarray(96, 112)).toEqual(uuidBytes(config.runId));
+        expect(b.readUInt32LE(124)).toBe(crc32(b.subarray(0, 124)));
+        expect(dataOffset(120)).toBe(4096);
     });
 
-    it('orders segments by their Meta event and lists only the segments attached', async () => {
-        const { segments, directory } = writer();
-        segments.append([meta(1280, 720, 15000), full()]);
-        segments.append([meta(800, 600, 30000), full()]);
-        await segments.flush();
-        // As if the older slot were reused after the manifest was written.
-        writeFileSync(join(directory, SEG0), `${meta(640, 480, 45000)}\n${full()}\n`);
-        let attached = await readReplayDirectory(directory);
-        expect(attached.map((a) => a.filename)).toEqual([REPLAY_MANIFEST, SEG1, SEG0]);
-        expect(JSON.parse(new TextDecoder().decode(attached[0].data as Uint8Array))).toMatchObject({
-            width: 640,
-            height: 480,
-            files: [SEG1, SEG0],
-        });
-
-        writeFileSync(join(directory, SEG0), '');
-        attached = await readReplayDirectory(directory);
-        expect(attached.map((a) => a.filename)).toEqual([REPLAY_MANIFEST, SEG1]);
-        expect(JSON.parse(new TextDecoder().decode(attached[0].data as Uint8Array)).files).toEqual([
-            SEG1,
+    it('keeps the newest frames, oldest first, and zeroes the rest of a reused slot', () => {
+        const ring = new ReplayRing(ringConfig());
+        for (let n = 1; n <= 5; n++) {
+            expect(ring.add(jpeg(`frame ${n}`, n === 4 ? 50 : 300), 64, 48, 1000 + n)).toBe(true);
+        }
+        const read = readRing(ring.blob)!;
+        expect(read.frames.map((frame) => [frame.seq, frame.slot, frame.timeMs])).toEqual([
+            [6, 2, 1003],
+            [8, 0, 1004],
+            [10, 1, 1005],
         ]);
+        const slot0 = ring.blob.subarray(4096, 4096 + 4096);
+        expect(slot0.subarray(50).every((byte) => byte === 0)).toBe(true);
+        expect(read).toMatchObject({ sdk: 'electron', sdkVersion: '1.2.3', intervalMs: 1000 });
+        expect(ring.frameCount).toBe(3);
     });
 
-    it('attaches only complete lines, and only segments that start with a full snapshot', async () => {
-        const { segments, directory } = writer();
-        segments.append([meta(1280, 720, 15000), full(), incremental(1)]);
-        segments.append([meta(800, 600, 30000), full()]);
-        await segments.flush();
-        writeFileSync(join(directory, SEG0), `${meta(1280, 720, 15000)}\n${full()}\n{"type":3,`);
-        writeFileSync(join(directory, SEG1), `${meta(800, 600, 30000)}\n{"type":2,"data":{`);
-        const attached = await readReplayDirectory(directory);
-        expect(attached.map((a) => a.filename)).toEqual([REPLAY_MANIFEST, SEG0]);
-        expect(new TextDecoder().decode(attached[1].data as Uint8Array)).toBe(
-            `${meta(1280, 720, 15000)}\n${full()}\n`,
-        );
+    it('skips a frame larger than a slot without changing anything', () => {
+        const ring = new ReplayRing(ringConfig());
+        ring.add(jpeg('a'), 1, 1, 1);
+        const before = Buffer.from(ring.blob);
+        expect(ring.add(jpeg('big', 4097), 1, 1, 2)).toBe(false);
+        expect(ring.blob.equals(before)).toBe(true);
     });
 
-    it('reads a directory only when its newest segment was written within the window', async () => {
-        const { segments, directory } = writer();
-        segments.append([meta(), full()]);
-        await segments.flush();
-        const written = Date.UTC(2026, 11, 5, 14, 0, 0);
-        utimesSync(join(directory, SEG0), written / 1000, written / 1000);
-        expect(
-            (
-                await readReplayDirectory(directory, {
-                    newestBetween: [written - 1000, written + 1000],
-                })
-            ).length,
-        ).toBe(2);
-        // Up to one checkout interval (15 s here) older still counts: an idle page.
-        expect(
-            (
-                await readReplayDirectory(directory, {
-                    newestBetween: [written + 14_000, written + 20_000],
-                })
-            ).length,
-        ).toBe(2);
-        expect(
-            await readReplayDirectory(directory, {
-                newestBetween: [written + 16_000, written + 20_000],
-            }),
-        ).toEqual([]);
-        expect(await readReplayDirectory(join(directory, 'missing'))).toEqual([]);
+    it('drops torn and corrupted slots, and rejects a damaged header', () => {
+        const ring = new ReplayRing(ringConfig());
+        ring.add(jpeg('a'), 1, 1, 1);
+        ring.add(jpeg('b'), 1, 1, 2);
+        ring.add(jpeg('c'), 1, 1, 3);
+        const blob = Buffer.from(ring.blob);
+        blob.writeUInt32LE(blob.readUInt32LE(128) - 1, 128); // slot 0 mid-write
+        blob[4096 + 4096 + 10] ^= 0xff; // slot 1 payload flipped
+        expect(readRing(blob)!.frames.map((frame) => frame.slot)).toEqual([2]);
+        // A copy that pairs slot 2's old sequence number with its new contents.
+        blob.writeUInt32LE(4, 128 + 64);
+        expect(readRing(blob)!.frames).toEqual([]);
+        blob[20] ^= 1;
+        expect(readRing(blob)).toBeNull();
+        expect(readRing(Buffer.from('nope'))).toBeNull();
+    });
+
+    it('keeps the frames that are present in a truncated blob', () => {
+        const ring = new ReplayRing(ringConfig());
+        ring.add(jpeg('a'), 1, 1, 1);
+        ring.add(jpeg('b'), 1, 1, 2);
+        expect(readRing(ring.blob.subarray(0, 4096 + 4096 + 50))!.frames).toHaveLength(1);
+    });
+
+    it('keeps the file in step with memory, and marks only copies from memory', () => {
+        const directory = tempDir();
+        const ring = new ReplayRing(ringConfig());
+        expect(ring.openFile(join(directory, REPLAY_FILE))).toBe(true);
+        for (let n = 1; n <= 4; n++) {
+            ring.add(jpeg(`frame ${n}`, 400 - n * 50), 1, 1, n);
+        }
+        const file = readFileSync(join(directory, REPLAY_FILE));
+        expect(file.equals(ring.blob)).toBe(true);
+        const copy = ring.snapshot();
+        expect(copy.readUInt32LE(52)).toBe(BSR1.flagInProcess);
+        expect(readRing(copy)!.frames).toEqual(readRing(file)!.frames);
+        ring.closeFile();
     });
 });
 
 describe('resolveReplay', () => {
-    it('is off by default and masks inputs when on', () => {
-        expect(resolveOptions({ database: 'fred' }, { appName: 'a', appVersion: '1' }).replay).toBe(
-            false,
-        );
+    it('is off by default, with the defaults of the other SDKs when on', () => {
+        const defaults = { appName: 'a', appVersion: '1' };
+        expect(resolveOptions({ database: 'db' }, defaults).replay).toBe(false);
         expect(resolveReplay(true)).toEqual({
-            checkoutEveryMs: 15000,
-            maxSegmentBytes: 5 * 1024 * 1024,
-            maskAllInputs: true,
-            maskTextSelector: undefined,
-            maskTextClass: undefined,
-            blockSelector: undefined,
-            blockClass: undefined,
-            recordCanvas: false,
-            inlineImages: true,
-            collectFonts: true,
+            intervalMs: 1000,
+            frameCount: 20,
+            slotCapacity: 96 * 1024,
+            maxSize: 640,
         });
     });
 
-    it('passes masking options through and clamps the numbers', () => {
+    it('clamps the numbers to what BSR1 allows', () => {
         expect(
-            resolveReplay({
-                checkoutEveryMs: 10,
-                maskAllInputs: false,
-                blockSelector: '.card-number',
-                recordCanvas: true,
-            }),
-        ).toMatchObject({
-            checkoutEveryMs: 1000,
-            maskAllInputs: false,
-            blockSelector: '.card-number',
-            recordCanvas: true,
+            resolveReplay({ intervalMs: 10, frameCount: 500, slotCapacityKB: 1, maxSize: 9999 }),
+        ).toEqual({ intervalMs: 100, frameCount: 120, slotCapacity: 4096, maxSize: 4096 });
+        // 16 MiB at most in all.
+        expect(resolveReplay({ frameCount: 120, slotCapacityKB: 1024 })).toMatchObject({
+            frameCount: 15,
         });
     });
 });
 
-type Handler = (event: unknown, payload?: unknown) => unknown;
-
-function fakeContents(id: number) {
-    const emitter = new EventEmitter();
-    let destroyed = false;
-    return Object.assign(emitter, {
-        id,
-        send: vi.fn(),
-        isDestroyed: () => destroyed,
-        destroy: () => {
-            destroyed = true;
-            emitter.emit('destroyed');
-        },
-        getType: () => 'window',
-    });
+interface FakeImage {
+    label: string;
+    width: number;
+    height: number;
+    big?: boolean;
 }
 
-function controller(trust = (_event: unknown) => true, root = tempDir(), runId = randomUUID()) {
-    const handlers = new Map<string, Handler>();
-    const listeners = new Map<string, Handler>();
-    const app = new EventEmitter();
-    let focused: ReturnType<typeof fakeContents> | null = null;
-    const replay = new ReplayController(resolveReplay({ maskTextClass: 'secret' }) as never, {
-        directory: replayDirectoryOf(join(root, 'runs', runId)),
-        runId,
-        logger: logger(),
-        ipcMain: {
-            handle: (channel: string, handler: Handler) => handlers.set(channel, handler),
-            on: (channel: string, handler: Handler) => listeners.set(channel, handler),
-            removeHandler: vi.fn(),
-            removeListener: vi.fn(),
-        } as never,
-        app: app as never,
-        focused: () => focused as never,
-        trust: trust as never,
+function nativeImage(image: FakeImage, resized: Array<{ width: number; height: number }>) {
+    const make = (width: number, height: number): unknown => ({
+        isEmpty: () => image.width === 0,
+        getSize: () => ({ width, height }),
+        resize: (size: { width: number; height: number }) => {
+            resized.push({ width: size.width, height: size.height });
+            return make(size.width, size.height);
+        },
+        toJPEG: (quality: number) =>
+            jpeg(`${image.label}@${quality}`, image.big && quality === JPEG_QUALITY ? 5000 : 200),
     });
-    const dispose = replay.install();
-    const ready = (contents: ReturnType<typeof fakeContents>) =>
-        handlers.get(CHANNELS.replayReady)!({ sender: contents, senderFrame: { parent: null } });
-    const events = (contents: ReturnType<typeof fakeContents>, lines: unknown) =>
-        listeners.get(CHANNELS.replayEvents)!({ sender: contents }, lines);
-    const focus = (contents: ReturnType<typeof fakeContents>) => {
-        focused = contents;
-        app.emit('browser-window-focus', {}, { webContents: contents });
+    return make(image.width, image.height);
+}
+
+function fakeWindow(screens: FakeImage[] = [{ label: 'page', width: 2560, height: 1280 }]) {
+    const state = { visible: true, minimized: false, destroyed: false, fail: false };
+    let answer: (() => void) | null = null;
+    const busy = { on: false, answer: () => answer?.() };
+    const resized: Array<{ width: number; height: number }> = [];
+    let shot = 0;
+    const window = {
+        state,
+        busy,
+        resized,
+        isDestroyed: () => state.destroyed,
+        isVisible: () => state.visible,
+        isMinimized: () => state.minimized,
+        webContents: {
+            executeJavaScript: vi.fn(() =>
+                busy.on
+                    ? new Promise((resolve) => (answer = () => resolve(0)))
+                    : Promise.resolve(0),
+            ),
+            capturePage: vi.fn(async () => {
+                if (state.fail) {
+                    throw new Error('UnknownVizError');
+                }
+                return nativeImage(screens[Math.min(shot++, screens.length - 1)], resized);
+            }),
+        },
     };
-    const controls = (contents: ReturnType<typeof fakeContents>) =>
-        contents.send.mock.calls.map(([, message]) => (message as { record: boolean }).record);
-    return { replay, ready, events, focus, controls, dispose, app };
+    return window as typeof window & CaptureWindow;
+}
+
+function controller(
+    options: Partial<ResolvedReplayOptions> = {},
+    root = tempDir(),
+    runId: string = randomUUID(),
+) {
+    const app = new EventEmitter();
+    let focused: CaptureWindow | null = null;
+    const windows: CaptureWindow[] = [];
+    let clock = 1_796_650_000_000;
+    const timers = { set: vi.fn((_fn: () => void, _ms: number) => 1), clear: vi.fn() };
+    const log = logger();
+    const replay = new ReplayController(
+        { ...(resolveReplay(true) as ResolvedReplayOptions), ...options },
+        {
+            directory: replayDirectoryOf(join(root, 'runs', runId)),
+            runId,
+            sdkVersion: '1.2.3',
+            logger: log,
+            app: app as never,
+            focused: () => focused,
+            windows: () => windows,
+            now: () => (clock += 1000),
+            sessionStartMs: 1_796_650_000_000,
+            setInterval: timers.set,
+            clearInterval: timers.clear,
+            setTimeout: (fn: () => void) => setTimeout(fn, 0),
+            clearTimeout: (handle: unknown) => clearTimeout(handle as never),
+        },
+    );
+    const focus = (window: CaptureWindow | null) => {
+        focused = window;
+        if (window) {
+            app.emit('browser-window-focus', {}, window);
+        }
+    };
+    const frames = async () => {
+        const [attachment] = await replay.attachments();
+        return attachment ? readRing(attachment.data as Uint8Array)!.frames : [];
+    };
+    return { replay, app, focus, windows, timers, frames, log, root };
 }
 
 describe('ReplayController', () => {
-    it('records the first window with the masking config, and only its events', async () => {
-        const { replay, ready, events } = controller();
-        const a = fakeContents(1);
-        const b = fakeContents(2);
-        expect(ready(a)).toEqual({
-            record: true,
-            config: expect.objectContaining({
-                checkoutEveryMs: 15000,
-                maskAllInputs: true,
-                maskTextClass: 'secret',
-            }),
-        });
-        expect(ready(b)).toMatchObject({ record: false });
-        events(a, [meta(), full()]);
-        events(b, [meta(), full(), incremental(9)]);
-        expect((await replay.attachments()).map((x) => x.filename)).toEqual([
-            REPLAY_MANIFEST,
-            SEG0,
+    it('captures the focused window on the interval, scaled to fit, as JPEG', async () => {
+        const { replay, focus, timers, frames } = controller();
+        replay.install();
+        expect(timers.set).toHaveBeenCalledWith(expect.any(Function), 1000);
+        const window = fakeWindow();
+        focus(window);
+        await replay.capture();
+        expect(window.resized).toEqual([{ width: 640, height: 320 }]);
+        expect(await frames()).toMatchObject([
+            { width: 640, height: 320, timeMs: 1_796_650_001_000 },
+        ]);
+        const [attachment] = await replay.attachments();
+        expect(attachment.filename).toBe('bugsplat-replay.bsr');
+    });
+
+    it('re-encodes a frame that does not fit at lower quality', async () => {
+        const { replay, focus } = controller({ slotCapacity: 4096 });
+        focus(fakeWindow([{ label: 'busy', width: 300, height: 200, big: true }]));
+        await replay.capture();
+        const [attachment] = await replay.attachments();
+        const ring = readRing(attachment.data as Uint8Array)!;
+        const frame = ring.frames[0];
+        expect(
+            Buffer.from(attachment.data as Uint8Array)
+                .subarray(frame.offset, frame.offset + 20)
+                .toString('latin1'),
+        ).toContain(`busy@${FALLBACK_JPEG_QUALITY}`);
+        expect(frame).toMatchObject({ width: 300, height: 200 });
+    });
+
+    it('skips a screenshot identical to the previous one', async () => {
+        const { replay, focus, frames } = controller();
+        focus(
+            fakeWindow([
+                { label: 'a', width: 100, height: 100 },
+                { label: 'a', width: 100, height: 100 },
+                { label: 'b', width: 100, height: 100 },
+            ]),
+        );
+        await replay.capture();
+        await replay.capture();
+        await replay.capture();
+        expect((await frames()).map((frame) => frame.timeMs)).toEqual([
+            1_796_650_001_000, 1_796_650_003_000,
         ]);
     });
 
-    it('moves recording to the focused window so segments never mix windows', async () => {
-        const { replay, ready, events, focus, controls } = controller();
-        const a = fakeContents(1);
-        const b = fakeContents(2);
-        ready(a);
-        ready(b);
-        events(a, [meta(), full(), incremental(1)]);
-        focus(b);
-        expect(controls(a)).toEqual([false]);
-        expect(controls(b)).toEqual([true]);
-        events(a, [incremental(2)]);
-        events(b, [meta(), full()]);
-        await replay.writer.flush();
-        expect(replay.writer.manifest()?.files).toEqual([SEG0, SEG1]);
-        const text = (await replay.attachments()).map((x) =>
-            new TextDecoder().decode(x.data as Uint8Array),
+    it('falls back to the window focused last, then to any visible one, never a hidden one', async () => {
+        const { replay, focus, windows, frames } = controller();
+        replay.install();
+        const hidden = fakeWindow([{ label: 'hidden', width: 10, height: 10 }]);
+        hidden.state.visible = false;
+        const minimized = fakeWindow([{ label: 'min', width: 10, height: 10 }]);
+        minimized.state.minimized = true;
+        windows.push(hidden, minimized);
+        await replay.capture();
+        expect(hidden.webContents.capturePage).not.toHaveBeenCalled();
+        expect(minimized.webContents.capturePage).not.toHaveBeenCalled();
+        expect(await replay.attachments()).toEqual([]);
+
+        const other = fakeWindow([{ label: 'other', width: 10, height: 10 }]);
+        windows.push(other);
+        await replay.capture();
+        expect(other.webContents.capturePage).toHaveBeenCalledTimes(1);
+
+        const last = fakeWindow([{ label: 'last', width: 10, height: 10 }]);
+        focus(last);
+        focus(null);
+        await replay.capture();
+        expect(last.webContents.capturePage).toHaveBeenCalledTimes(1);
+        expect(await frames()).toHaveLength(2);
+    });
+
+    it('pauses and resumes the timer, and drops a screenshot taken as it paused', async () => {
+        const { replay, focus, timers, frames } = controller();
+        replay.install();
+        const window = fakeWindow();
+        focus(window);
+        let finish!: (image: unknown) => void;
+        window.webContents.capturePage.mockImplementationOnce(
+            () => new Promise((resolve) => (finish = resolve as never)),
         );
-        expect(text[1]).not.toContain('"n":2');
-    });
-
-    it('becomes active for a focused window that loads after another one', () => {
-        const { ready, focus } = controller();
-        const a = fakeContents(1);
-        const b = fakeContents(2);
-        ready(a);
-        focus(b);
-        expect(ready(b)).toMatchObject({ record: true });
-        expect(a.send).toHaveBeenCalledWith(CHANNELS.replayControl, { record: false });
-    });
-
-    it('pauses and resumes; resuming asks the renderer for a fresh snapshot', async () => {
-        const { replay, ready, events, controls } = controller();
-        const a = fakeContents(1);
-        ready(a);
-        events(a, [meta(), full()]);
+        const pending = replay.capture();
+        await vi.waitFor(() => expect(window.webContents.capturePage).toHaveBeenCalled());
         replay.pause();
+        finish(nativeImage({ label: 'secret', width: 100, height: 100 }, []));
+        await pending;
+        expect(timers.clear).toHaveBeenCalledTimes(1);
+        await replay.capture();
+        expect(await frames()).toEqual([]);
         expect(replay.isPaused).toBe(true);
-        events(a, [incremental(1)]);
-        expect(ready(fakeContents(3))).toMatchObject({ record: false });
+
         replay.resume();
-        expect(controls(a)).toEqual([false, true]);
-        events(a, [incremental(2)]);
-        events(a, [meta(), full()]);
-        await replay.writer.flush();
-        expect(replay.writer.manifest()?.files).toEqual([SEG0, SEG1]);
-        const segments = (await replay.attachments()).map((x) =>
-            new TextDecoder().decode(x.data as Uint8Array),
+        expect(timers.set).toHaveBeenCalledTimes(2);
+        await replay.capture();
+        expect(await frames()).toHaveLength(1);
+    });
+
+    it('takes no screenshot of a renderer busy running JavaScript until it answers', async () => {
+        // A screenshot of a hung renderer can keep Chromium from reporting it unresponsive.
+        const { replay, focus, frames } = controller();
+        const window = fakeWindow([
+            { label: 'a', width: 10, height: 10 },
+            { label: 'b', width: 10, height: 10 },
+        ]);
+        focus(window);
+        window.busy.on = true;
+        await replay.capture();
+        await replay.capture();
+        expect(window.webContents.executeJavaScript).toHaveBeenCalledTimes(1);
+        expect(window.webContents.capturePage).not.toHaveBeenCalled();
+        window.busy.on = false;
+        window.busy.answer();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await replay.capture();
+        expect(await frames()).toHaveLength(1);
+    });
+
+    it('logs a failing screenshot once until one succeeds', async () => {
+        const { replay, focus, log } = controller();
+        const window = fakeWindow();
+        focus(window);
+        window.state.fail = true;
+        await replay.capture();
+        await replay.capture();
+        expect(log.log).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the recording on disk, frame by frame, under the run id', async () => {
+        const { replay, focus } = controller();
+        replay.prepareDirectory();
+        focus(fakeWindow());
+        await replay.capture();
+        const file = readFileSync(join(replay.directory, REPLAY_FILE));
+        expect(readRing(file)!.frames).toHaveLength(1);
+        expect(await readReplayDirectory(replay.directory, { runId: replay.runId })).toHaveLength(
+            1,
         );
-        expect(segments.join('')).not.toContain('"n":1');
-        expect(segments.join('')).not.toContain('"n":2');
-    });
-
-    it('ignores untrusted senders and a closed window', async () => {
-        const { replay, ready, events } = controller(() => false);
-        const a = fakeContents(1);
-        expect(ready(a)).toBeNull();
-        events(a, [meta(), full()]);
-        expect(await replay.attachments()).toEqual([]);
-
-        const open = controller();
-        const b = fakeContents(2);
-        open.ready(b);
-        b.destroy();
-        expect(open.replay.activeContents).toBeNull();
-        expect(open.ready(fakeContents(3))).toMatchObject({ record: true });
-    });
-
-    it('drops event batches once the sender is no longer trusted', async () => {
-        let trusted = true;
-        const { replay, ready, events } = controller(() => trusted);
-        const a = fakeContents(1);
-        ready(a);
-        trusted = false;
-        events(a, [meta(), full()]);
-        expect(await replay.attachments()).toEqual([]);
-    });
-
-    it("never attaches an earlier run's recording left in the directory", async () => {
-        const first = controller();
-        first.replay.prepareDirectory();
-        const a = fakeContents(1);
-        first.ready(a);
-        first.events(a, [meta(), full()]);
-        await first.replay.writer.flush();
-        // As if a directory were ever shared by two runs.
-        const second = new ReplayController(first.replay.options, {
-            directory: first.replay.directory,
-            runId: randomUUID(),
-            logger: logger(),
-            ipcMain: { handle: vi.fn(), on: vi.fn() } as never,
-            app: new EventEmitter() as never,
-            focused: () => null,
-            trust: () => true,
-        });
-        expect((await readReplayDirectory(second.directory)).length).toBe(2);
-        expect(await second.attachments()).toEqual([]);
+        expect(await readReplayDirectory(replay.directory, { runId: randomUUID() })).toEqual([]);
+        expect(await readReplayDirectory(replay.directory, { runId: 'not-a-uuid' })).toEqual([]);
+        replay.close();
     });
 
     it('records each of two concurrent instances in its own run directory', async () => {
         const root = tempDir();
-        const first = controller(undefined, root);
-        const second = controller(undefined, root);
+        const first = controller({}, root);
+        const second = controller({}, root);
         first.replay.prepareDirectory();
         second.replay.prepareDirectory();
-        const a = fakeContents(1);
-        const b = fakeContents(2);
-        first.ready(a);
-        second.ready(b);
-        first.events(a, [meta(100, 100), full()]);
-        second.events(b, [meta(200, 200), full()]);
-        await Promise.all([first.replay.writer.flush(), second.replay.writer.flush()]);
+        first.focus(fakeWindow([{ label: 'one', width: 100, height: 100 }]));
+        second.focus(fakeWindow([{ label: 'two', width: 200, height: 100 }]));
+        await first.replay.capture();
+        await second.replay.capture();
         expect(first.replay.directory).not.toBe(second.replay.directory);
         const width = async (replay: ReplayController) =>
-            JSON.parse(new TextDecoder().decode((await replay.attachments())[0].data as Uint8Array))
-                .width;
+            readRing(readFileSync(join(replay.directory, REPLAY_FILE)))!.frames[0].width;
         expect(await width(first.replay)).toBe(100);
         expect(await width(second.replay)).toBe(200);
     });
@@ -447,9 +425,8 @@ describe('reports', () => {
     const recorded = async () => {
         const test = createTestClient();
         const ctl = controller();
-        const a = fakeContents(1);
-        ctl.ready(a);
-        ctl.events(a, [meta(), full()]);
+        ctl.focus(fakeWindow());
+        await ctl.replay.capture();
         test.client.replay = ctl.replay;
         return { ...test, ctl };
     };
@@ -459,7 +436,7 @@ describe('reports', () => {
     it('attaches the recording to crash reports but not to feedback', async () => {
         const { client, lastBody } = await recorded();
         await client.post(new Error('boom'));
-        expect(replayFields(lastBody())).toEqual([REPLAY_MANIFEST, SEG0]);
+        expect(replayFields(lastBody())).toEqual([REPLAY_FILE]);
         await client.postFeedback('hi');
         expect(replayFields(lastBody())).toEqual([]);
     });
@@ -480,6 +457,8 @@ describe('reports', () => {
         await test.client.post(new Error('boom'));
         expect(replayFields(test.lastBody())).toEqual([]);
     });
+
+    type Handler = (event: unknown, payload?: unknown) => unknown;
 
     it('pauses and resumes from the client and from trusted renderers only', async () => {
         const { client } = await recorded();
@@ -550,53 +529,47 @@ describe("a hang report posted at the next launch carries the hung run's recordi
     ) {
         const test = createTestClient();
         const root = tempDir();
-        const hung = controller(undefined, root);
+        const hung = controller({}, root);
         hung.replay.prepareDirectory();
-        const a = fakeContents(1);
-        hung.ready(a);
-        hung.events(a, [meta(), full(), incremental(1)]);
-        await hung.replay.writer.flush();
+        hung.focus(fakeWindow());
+        await hung.replay.capture();
+        hung.replay.close();
+        const newest = readRing(readFileSync(join(hung.replay.directory, REPLAY_FILE)))!.frames[0]
+            .timeMs;
         const pendingPath = join(tempDir('bugsplat-hang-'), 'pending-main-hang.json');
         writeFileSync(
             pendingPath,
             serializePendingHang(buildMainHangReport(9000, 'timeout', []), {
                 ...session,
-                replayRunId: sameRun ? hung.replay.runId : 'another-run',
+                replayRunId: sameRun ? hung.replay.runId : randomUUID(),
             }),
         );
-        const at = (Date.now() + pendingOffsetMs) / 1000;
+        const at = (newest + pendingOffsetMs) / 1000;
         utimesSync(pendingPath, at, at);
 
         const dead: RunLiveness = { acquire: () => () => undefined, isLive: () => false };
         const runs = new RunRegistry({ root, logger: logger(), liveness: dead });
         runs.claim();
-        const next = new ReplayController(hung.replay.options, {
-            directory: replayDirectoryOf(runs.directory),
-            runId: runs.runId,
-            logger: logger(),
-            ipcMain: { handle: vi.fn(), on: vi.fn() } as never,
-            app: new EventEmitter() as never,
-            focused: () => null,
-            trust: () => true,
-        });
-        next.prepareDirectory();
-        test.client.replay = next;
+        const next = controller({}, root, runs.runId);
+        next.replay.prepareDirectory();
+        test.client.replay = next.replay;
         test.client.runs = runs;
         expect(await postPendingHang(test.client, pendingPath, postedFrom, test.logger)).toBe(1);
+        next.replay.close();
         return [...test.lastBody().keys()].filter((key) => key.startsWith('bugsplat-replay'));
     }
 
     it("attaches the recording in the hung run's directory", async () => {
-        expect(await scenario(5000)).toEqual([REPLAY_MANIFEST, SEG0]);
+        expect(await scenario(5000)).toEqual([REPLAY_FILE]);
     });
 
-    it('attaches nothing when that recording stopped long before the hang was saved', async () => {
-        expect(await scenario(24 * 3600 * 1000)).toEqual([]);
+    it('attaches nothing when the run went on recording after the hang was saved', async () => {
+        expect(await scenario(-60_000)).toEqual([]);
     });
 
     it("attaches the hung run's recording, not its own, when another instance posts it", async () => {
         // The instance that recovers first claims the shared pending file of a hung one.
-        expect(await scenario(5000, true, 'pending')).toEqual([REPLAY_MANIFEST, SEG0]);
+        expect(await scenario(5000, true, 'pending')).toEqual([REPLAY_FILE]);
     });
 
     it('attaches nothing when another run recorded it', async () => {

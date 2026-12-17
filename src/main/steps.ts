@@ -2,7 +2,7 @@ import { BrowserWindow, app } from 'electron';
 import { join } from 'node:path';
 import { enableJsCallStacks } from './features';
 import type { InitStep } from './init';
-import { installIpc, trustTopLevelFrames } from './ipc';
+import { installIpc } from './ipc';
 import { registerPreloadEverywhere } from './preload-registrar';
 import { installPreloadErrorCapture } from './signals/preload-error';
 import { installProcessGone } from './signals/process-gone';
@@ -13,7 +13,7 @@ import {
     postPendingHang,
 } from './signals/main-unresponsive';
 import { installUnresponsive } from './signals/unresponsive';
-import { installReplay, replayPreloadPath } from './replay';
+import { installReplay } from './replay';
 import { RunRegistry } from './runs';
 
 /** Setup steps run by `init()` after the native reporter and main-process handlers. */
@@ -86,7 +86,11 @@ export function defaultSteps(): InitStep[] {
                     client.runs = runs;
                     // A run that quits leaves nothing behind; one that crashes or is killed keeps
                     // its directory for the next launch.
-                    app.on('quit', () => runs.end());
+                    app.on('quit', () => {
+                        // Windows can't remove a directory holding an open file.
+                        client.replay?.close();
+                        runs.end();
+                    });
                 }
                 runs.sweep();
             },
@@ -104,25 +108,7 @@ export function defaultSteps(): InitStep[] {
                     );
                     return;
                 }
-                const trustSender = options.trustSender ?? trustTopLevelFrames;
-                client.replay = installReplay(
-                    options.replay,
-                    logger,
-                    (event) => {
-                        try {
-                            return trustSender(event) === true;
-                        } catch {
-                            return false;
-                        }
-                    },
-                    client.runs,
-                );
-                if (options.preload !== false && options.preload.register) {
-                    registerPreloadEverywhere(options.preload, logger, undefined, {
-                        filePath: replayPreloadPath,
-                        id: 'bugsplat-replay',
-                    });
-                }
+                client.replay = installReplay(options.replay, logger, client.runs, __SDK_VERSION__);
             },
         },
 

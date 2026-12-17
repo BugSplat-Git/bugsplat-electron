@@ -10,6 +10,7 @@ import {
     type LaunchOptions,
     type RunningApp,
 } from './launch';
+import { REPLAY_FILE, readRing } from '../src/main/replay-ring';
 import { startCaptureServer, type CaptureServer, type CapturedRequest } from './servers';
 
 const attrs = (request: CapturedRequest): Record<string, string> =>
@@ -387,7 +388,6 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expect(await running.exited).toBe(1);
     });
 
-    const REPLAY_MANIFEST = 'bugsplat-replay.json';
     /** The directory of the only run that used this userData folder. */
     const runDir = (running: RunningApp) => {
         const runs = join(running.userData, 'bugsplat', 'runs');
@@ -395,35 +395,33 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expect(names).toHaveLength(1);
         return join(runs, names[0]);
     };
-    const replayDir = (running: RunningApp) => join(runDir(running), 'replay');
-    const recordedTypes = (text: string) =>
-        text
-            .split('\n')
-            .filter(Boolean)
-            .map((line) => (JSON.parse(line) as { type: number }).type);
-    const expectRecordingOnDisk = (running: RunningApp) => {
-        const manifest = JSON.parse(
-            readFileSync(join(replayDir(running), REPLAY_MANIFEST), 'utf8'),
-        );
-        expect(manifest).toMatchObject({ version: 1, sdk: 'electron', format: 'rrweb' });
-        const segment = readFileSync(join(replayDir(running), manifest.files.at(-1)), 'utf8');
-        expect(recordedTypes(segment).slice(0, 2)).toEqual([4, 2]);
+    const replayFile = (running: RunningApp) => join(runDir(running), 'replay', REPLAY_FILE);
+    /** A BSR1 ring from this SDK holding JPEG screenshots of the example's window. */
+    const expectFrames = (blob: Uint8Array | undefined) => {
+        const ring = blob ? readRing(blob) : null;
+        expect(ring).toMatchObject({ sdk: 'electron', intervalMs: 1000, maxWidth: 640 });
+        expect(ring!.frames.length).toBeGreaterThan(0);
+        for (const frame of ring!.frames) {
+            expect(Buffer.from(blob!.subarray(frame.offset, frame.offset + 2))).toEqual(
+                Buffer.from([0xff, 0xd8]),
+            );
+            expect(Math.max(frame.width, frame.height)).toBeLessThanOrEqual(640);
+        }
+        return ring!;
     };
+    const expectRecordingOnDisk = (running: RunningApp) =>
+        expectFrames(readFileSync(replayFile(running)));
+    const expectRecordingAttached = (report: CapturedRequest) =>
+        expectFrames(report.files[REPLAY_FILE]?.data);
 
-    it('replay: a renderer error carries the rrweb recording of the window', async () => {
+    it('replay: a renderer error carries screenshots of the window', async () => {
         launch('renderer-throw');
         const report = await js.waitFor(isCrash);
-        const manifest = JSON.parse(report.files[REPLAY_MANIFEST]?.text ?? '{}');
-        expect(manifest).toMatchObject({
-            version: 1,
-            sdk: 'electron',
-            format: 'rrweb',
-            checkoutEveryMs: 15000,
-            files: ['bugsplat-replay-0.rrweb.ndjson'],
-        });
-        expect(manifest.rrwebVersion).toMatch(/^\d+\.\d+\.\d+$/);
-        expect(typeof manifest.width).toBe('number');
-        expect(report.files['bugsplat-replay-0.rrweb.ndjson']?.size).toBeGreaterThan(1000);
+        const ring = expectRecordingAttached(report);
+        expect(
+            Object.keys(report.files).filter((name) => name.startsWith('bugsplat-replay')),
+        ).toEqual([REPLAY_FILE]);
+        expect(ring.frames.at(-1)!.timeMs).toBeLessThanOrEqual(report.receivedAt);
     });
 
     it('replay: the recording is on disk after a renderer crash', async () => {
@@ -442,15 +440,6 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         ]).catch(() => undefined);
         expectRecordingOnDisk(running);
     });
-
-    const expectRecordingAttached = (report: CapturedRequest) => {
-        const manifest = JSON.parse(report.files[REPLAY_MANIFEST]?.text ?? '{}');
-        expect(manifest.format).toBe('rrweb');
-        expect(manifest.files.length).toBeGreaterThan(0);
-        for (const file of manifest.files) {
-            expect(report.files[file]?.size, file).toBeGreaterThan(1000);
-        }
-    };
 
     it('replay: a renderer hang report carries the recording', async () => {
         launch('renderer-hang');
@@ -473,10 +462,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
             await new Promise((resolve) => setTimeout(resolve, 250));
         }
         await hung.kill();
-        const hungSegment = readFileSync(
-            join(replayDir(hung), 'bugsplat-replay-0.rrweb.ndjson'),
-            'utf8',
-        );
+        const hungRecording = readFileSync(replayFile(hung));
 
         launch('main-post', {
             userData: hung.userData,
@@ -485,8 +471,6 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         const report = await js.waitFor(isMainHang, 30_000);
         expect(attrs(report)['bugsplat.postedFrom']).toBe('next-launch');
         expectRecordingAttached(report);
-        expect(report.files['bugsplat-replay-0.rrweb.ndjson']?.size).toBe(
-            Buffer.byteLength(hungSegment),
-        );
+        expect(report.files[REPLAY_FILE]?.data?.equals(hungRecording)).toBe(true);
     }, 90_000);
 });

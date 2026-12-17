@@ -5,5 +5,5 @@
         "types": ["node"],
         "noEmit": true
     },
-    "include": ["src/preload", "src/replay", "src/shared", "spec/preload", "spec/replay"]
+    "include": ["src/preload", "src/shared", "spec/preload"]
 }
