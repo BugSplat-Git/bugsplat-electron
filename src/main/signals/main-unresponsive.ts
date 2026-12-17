@@ -12,6 +12,7 @@ import { breadcrumbsDirectoryOf } from '../breadcrumbs';
 import { replayDirectoryOf } from '../replay';
 import { readReplayDirectory } from '../replay-ring';
 import { isRunId } from '../runs';
+import { sessionNowMs } from '../clock';
 import {
     DEFAULT_HANG_SETTINGS,
     MAIN_HANG_REPORT_INTERVAL_MS,
@@ -19,6 +20,7 @@ import {
     parsePendingHang,
     pingIntervalFor,
     toMainHangError,
+    type HangSession,
     type MainToWorker,
     type HangSettings,
     type PostedFrom,
@@ -65,6 +67,17 @@ export function defaultPendingHangPath(): string {
 let claims = 0;
 
 /**
+ * When the pending report was written, on the clock screenshots and breadcrumbs are stamped
+ * with: the session time saved with it, or, for a report saved without one, the file's time.
+ */
+async function writtenAt(claim: string, session: HangSession): Promise<number | undefined> {
+    if (session.sessionMs !== undefined) {
+        return session.sessionMs;
+    }
+    return (await fs.stat(claim).catch(() => null))?.mtimeMs;
+}
+
+/**
  * The recording the hung run left in its run directory (read at the next launch, or by another
  * instance sharing userData), unless it went on recording after the pending file was written:
  * then the run recovered and the recording no longer shows the hang.
@@ -72,13 +85,14 @@ let claims = 0;
 async function previousRunReplay(
     client: BugSplatElectron,
     claim: string,
-    runId: string | undefined,
+    session: HangSession,
 ): Promise<BugSplatAttachment[]> {
     const runs = client.runs;
+    const runId = session.replayRunId;
     if (!runs || !client.replay || !isRunId(runId)) {
         return [];
     }
-    const written = (await fs.stat(claim).catch(() => null))?.mtimeMs;
+    const written = await writtenAt(claim, session);
     if (written === undefined) {
         return [];
     }
@@ -92,13 +106,14 @@ async function previousRunReplay(
 async function previousRunBreadcrumbs(
     client: BugSplatElectron,
     claim: string,
-    runId: string | undefined,
+    session: HangSession,
 ): Promise<BugSplatAttachment[]> {
     const runs = client.runs;
+    const runId = session.replayRunId;
     if (!runs || !client.breadcrumbs?.directory || !isRunId(runId)) {
         return [];
     }
-    const written = (await fs.stat(claim).catch(() => null))?.mtimeMs;
+    const written = await writtenAt(claim, session);
     if (written === undefined) {
         return [];
     }
@@ -158,12 +173,10 @@ export async function postPendingHang(
                 postedFrom === 'pending' &&
                 isRunId(session.replayRunId) &&
                 session.replayRunId === client.runs?.runId;
-            const replay = own
-                ? undefined
-                : await previousRunReplay(client, claim, session.replayRunId);
+            const replay = own ? undefined : await previousRunReplay(client, claim, session);
             const breadcrumbs = own
                 ? undefined
-                : await previousRunBreadcrumbs(client, claim, session.replayRunId);
+                : await previousRunBreadcrumbs(client, claim, session);
             await client.report({
                 kind: 'crash',
                 origin: 'main.unresponsive',
@@ -273,6 +286,7 @@ export function installMainUnresponsive(
         replayDirectory: client.replay?.directory,
         breadcrumbsDirectory: client.breadcrumbs?.directory,
         replayRunId: client.runs?.runId,
+        sessionNowMs: sessionNowMs(),
     };
 
     let worker: WatchdogWorker;

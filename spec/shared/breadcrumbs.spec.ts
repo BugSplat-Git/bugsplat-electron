@@ -54,6 +54,33 @@ describe('urlWithoutQuery', () => {
             'https://example.com:invalid/api',
         );
     });
+
+    it('removes credentials from URLs the parser rejects, however they are written', () => {
+        // Leading whitespace, as the URL parser ignores it.
+        expect(urlWithoutQuery(' https://alice:secret@example.com:invalid/api?token=x')).toBe(
+            'https://example.com:invalid/api',
+        );
+        // Tabs and newlines inside the scheme.
+        expect(urlWithoutQuery('ht\ttps://alice:secret@example.com:invalid/api')).toBe(
+            'https://example.com:invalid/api',
+        );
+        expect(urlWithoutQuery('ht\nt\rps://alice:secret@example.com:invalid/api')).toBe(
+            'https://example.com:invalid/api',
+        );
+        // A password with `@` in it.
+        expect(urlWithoutQuery('https://alice:p@ss@word@example.com:invalid/api')).toBe(
+            'https://example.com:invalid/api',
+        );
+        // Backslashes, and no scheme at all.
+        expect(urlWithoutQuery('https:\\\\alice:secret@example.com:invalid\\api')).toBe(
+            'https:\\\\example.com:invalid\\api',
+        );
+        expect(urlWithoutQuery('//alice:secret@example.com:invalid/api')).toBe(
+            '//example.com:invalid/api',
+        );
+        // Paths and relative URLs are left alone.
+        expect(urlWithoutQuery('/@scope/pkg?x=1')).toBe('/@scope/pkg');
+    });
 });
 
 describe('continueClock', () => {

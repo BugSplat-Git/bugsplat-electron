@@ -41,6 +41,12 @@ import {
 const IN_JS_PAUSE_MS = 1000;
 
 const config = workerData as WatchdogConfig;
+/** Where the session clock was when the worker started, by the worker's monotonic clock. */
+const startedAt = performance.now();
+const sessionNow = (): number | undefined =>
+    config.sessionNowMs === undefined
+        ? undefined
+        : Math.round(config.sessionNowMs + performance.now() - startedAt);
 const port = parentPort;
 let identity = config.identity;
 const detector = new StallDetector(config, performance.now());
@@ -197,6 +203,7 @@ function writePendingHang(report: MainHangReport): void {
             version: config.version,
             identity,
             replayRunId: config.replayRunId,
+            sessionMs: sessionNow(),
         }),
     );
     renameSync(temporary, config.pendingPath);

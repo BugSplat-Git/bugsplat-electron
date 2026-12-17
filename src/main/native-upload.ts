@@ -5,11 +5,11 @@ import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import type { Logger } from '../shared/logger';
-import { readBreadcrumbDirectory } from './breadcrumb-journal';
+import { BREADCRUMBS_FILE, readBreadcrumbDirectory } from './breadcrumb-journal';
 import { readMinidumpUploadInfo } from './minidump';
 import { RUN_CRASH_KEY } from './native';
 import type { FetchLike } from './options';
-import { readReplayDirectory } from './replay-ring';
+import { REPLAY_FILE, readReplayDirectory } from './replay-ring';
 
 export const NATIVE_UPLOAD_LIMITS = {
     /** Dumps from earlier runs sent per launch, newest first; the rest wait for the next launch. */
@@ -84,6 +84,11 @@ export interface NativeUploaderDeps {
      * when they can't be read now, so the run is kept and a later pass tries again.
      */
     runAttachments: (runId: string, dump: Dump) => Promise<BugSplatAttachment[]>;
+    /**
+     * Which files dumps carry under the current settings. Files kept for a dump at an earlier
+     * launch are sent only if the app still turns their feature on. Default: both.
+     */
+    carries?: { replay: boolean; breadcrumbs: boolean };
     now?: () => number;
     sleep?: (ms: number) => Promise<void>;
 }
@@ -749,7 +754,13 @@ export class NativeUploader {
         }
         this.state.lastAttemptAt = this.now();
         await this.mark(dump.id, 'trying', runs);
-        const attachments = (await this.keptReplay(dump.id)) ?? [];
+        const carries = this.deps.carries ?? { replay: true, breadcrumbs: true };
+        // Kept at an earlier launch, maybe under other settings: only what is still on goes.
+        const attachments = ((await this.keptReplay(dump.id)) ?? []).filter(
+            (file) =>
+                (file.filename !== REPLAY_FILE || carries.replay) &&
+                (file.filename !== BREADCRUMBS_FILE || carries.breadcrumbs),
+        );
         const form = buildUploadForm(
             info.parameters,
             { id: dump.id, data: new Uint8Array(data) },

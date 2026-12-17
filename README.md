@@ -117,7 +117,7 @@ That's it. Throw an error in either process, or call `process.crash()`, and the 
 | `experimentalNativeRendererHangs` | `boolean`                       | `false`                          | Experimental. End a renderer hung outside JavaScript to capture a minidump of it; see [Renderer hangs outside JavaScript](#renderer-hangs-outside-javascript).                                    |
 | `experimentalMainProcessHangs`    | `boolean`                       | `false`                          | Experimental. Report main-process hangs with main's JavaScript stack; see [Main-process hangs (experimental)](#main-process-hangs-experimental).                                                  |
 | `replay`                          | `boolean \| ReplayOptions`      | `false`                          | Experimental, opt-in. Attach screenshots of the focused window from the last 20 seconds. They show everything on screen, typed passwords included; see [Replay](#replay-experimental).            |
-| `breadcrumbs`                     | `boolean \| BreadcrumbsOptions` | `true`                           | Breadcrumbs and log lines attached to the reports the SDK sends; see [Breadcrumbs](#breadcrumbs).                                                                                                 |
+| `breadcrumbs`                     | `boolean \| BreadcrumbsOptions` | `false`                          | Experimental, opt-in. Breadcrumbs and log lines attached to the reports the SDK sends. Log lines can contain personal data; see [Breadcrumbs](#breadcrumbs-experimental).                         |
 | `transport`                       | `'node' \| 'net' \| fetch`      | `'node'`                         | `'net'` sends JS reports through Electron's network stack from an in-memory session (system proxy, PAC and enterprise certificates; your app's cookies are never sent).                           |
 | `beforePost`                      | `(report) => report \| null`    |                                  | Inspect, modify or drop (`null`) every report before it is sent.                                                                                                                                  |
 | `trustSender`                     | `(event) => boolean`            | top-level frames, no `<webview>` | Which renderer frames may read the identity, change it and post reports. Set it if your app loads third-party pages in its own windows (see [Identity and attributes](#identity-and-attributes)). |
@@ -160,7 +160,7 @@ The renderer client (`init()` / `getClient()` from `@bugsplat/electron/renderer`
 **Error chains.** A JavaScript error with a `cause` (posted with `post()` or captured in main or a renderer) is sent as a chain: each linked error appears in the BugSplat callstack as a `Caused by:` row with its own stack.
 
 > [!IMPORTANT]
-> **With breadcrumbs or replay on, a main-process native crash is reported at the next launch, not when it happens.** Breadcrumbs are on by default. Electron's `crashReporter` can't attach files to a minidump, so the SDK uploads minidumps itself, with the breadcrumbs and the screenshots, instead of Crashpad. If the app is never opened again, that crash is never reported. Renderer, GPU and utility process crashes are still sent right away. To have Crashpad upload every native crash right away, without breadcrumbs or screenshots, set `breadcrumbs: false` and leave replay off. See [Native crashes](#native-crashes-with-replay).
+> **With breadcrumbs or replay on, a main-process native crash is reported at the next launch, not when it happens.** Both are off by default. Electron's `crashReporter` can't attach files to a minidump, so the SDK uploads minidumps itself, with the breadcrumbs and the screenshots, instead of Crashpad. If the app is never opened again, that crash is never reported. Renderer, GPU and utility process crashes are still sent right away. To have Crashpad upload every native crash right away, without breadcrumbs or screenshots, leave both off. See [Native crashes](#native-crashes-with-replay).
 
 **About mixed-mode stacks.** A native crash report contains native frames from the minidump; JavaScript frames come from the OOM and hang mechanisms above or from JavaScript reports. Electron does not provide a single interleaved native+JavaScript stack, so a crash inside a native addon shows the native stack only. If you need the JS side of a native crash, add context with `setAttribute()` before calling into native code.
 
@@ -241,7 +241,7 @@ Replay is experimental: its options and the `bugsplat-replay.bsr` format may cha
 `replay: true` takes a screenshot of the focused window once a second and keeps the last 20. The screenshots are attached to the crash, error and hang reports the SDK sends, as one file, `bugsplat-replay.bsr`. This is the same format the BugSplat Unity, Unreal and native SDKs use, and BugSplat shows it on the crash's page. Nothing is uploaded unless a report is sent, and feedback reports never carry screenshots.
 
 > [!IMPORTANT]
-> **With replay on, a main-process native crash is reported at the next launch, not when it happens**, as it is with breadcrumbs (on by default). See [Native crashes](#native-crashes-with-replay).
+> **With replay on, a main-process native crash is reported at the next launch, not when it happens**, as it is with breadcrumbs. See [Native crashes](#native-crashes-with-replay).
 
 ```ts
 init({
@@ -280,18 +280,29 @@ await bugsplat.resumeReplay();
 <a id="native-crashes-with-replay"></a>**Native crashes.** Electron's `crashReporter` can't attach files to a minidump, so with replay or breadcrumbs on, the SDK sends minidumps itself. It starts `crashReporter` with `uploadToServer: false` and a crash dump folder of its own (`bugsplat-replay` inside `app.getPath('crashDumps')`), and posts each minidump with the screenshots and breadcrumbs to the same URL and with the same fields Crashpad would have used.
 
 - A renderer, GPU or utility process crash is sent as soon as its minidump is written, with the screenshots taken up to then. The process-gone report sent for that crash, if you turned one on, carries no screenshots, so they aren't sent twice.
-- A main-process crash is sent at the next launch, a few seconds after the app is ready, with the crashed run's screenshots and breadcrumbs. **If the app is never opened again, the crash is never reported.** To have Crashpad upload main-process crashes right away, set `breadcrumbs: false` and leave replay off.
+- A main-process crash is sent at the next launch, a few seconds after the app is ready, with the crashed run's screenshots and breadcrumbs. **If the app is never opened again, the crash is never reported.** To have Crashpad upload main-process crashes right away, leave replay and breadcrumbs off.
 - Each minidump names the run that wrote it in the `bugsplat.run` crash key, and is sent with that run's screenshots and breadcrumbs. With several instances running, an instance never sends another's screenshots or breadcrumbs with its dumps, and leaves the minidumps of an instance that is still running to that instance. A minidump that names no run (written before this version) is sent without them.
 - Each minidump is sent once. Failed uploads are retried twice in the same run (after 2 and 10 seconds), then at up to 5 launches. At most 5 minidumps from earlier runs are sent per launch, newest first, and minidumps older than 7 days are not sent.
 - `beforePost` doesn't see native crashes, as with Crashpad's own upload. `native.uploadToServer: false` still means nothing is uploaded.
 
 <a id="several-instances"></a>**Several instances.** Copies of the app running at the same time with the same userData folder are supported; you don't need `app.requestSingleInstanceLock()`. Each run writes to its own directory, `<userData>/bugsplat/runs/<run id>`, and holds a lock on a file in it while it runs (an exclusively opened file on Windows and macOS; the process id and start time on Linux). A run that quits removes its directory. One that crashed or was killed keeps it for the reports it left; at each launch the SDK removes the directories of runs that are over, beyond the newest 5 and any last written more than 7 days ago. It never touches the directory of a run that is still going.
 
-## Breadcrumbs
+## Breadcrumbs (experimental)
 
-Breadcrumbs are short notes about what happened before a report: a window opening, a request failing, a step your app marks. The SDK keeps the last 128 breadcrumbs and, separately, the last 256 console warnings and errors, so log lines never push breadcrumbs out. Every crash, error, hang and feedback report the SDK sends carries them as `bugsplat-breadcrumbs.ndjson`. They are on by default and work with or without replay. When both are on, breadcrumbs and screenshots share one clock, so they line up in time.
+Breadcrumbs are short notes about what happened before a report: a window opening, a request failing, a step your app marks. The SDK keeps the last 128 breadcrumbs and, separately, the last 256 console warnings and errors, so log lines never push breadcrumbs out. Every crash, error, hang and feedback report the SDK sends carries them as `bugsplat-breadcrumbs.ndjson`. Breadcrumbs are off by default; `breadcrumbs: true` turns them on. They work with or without replay. When both are on, breadcrumbs and screenshots share one clock, so they line up in time.
 
-Leave your own from the main process, before or after `init()`, or from a renderer:
+Breadcrumbs are experimental: their options and the `bugsplat-breadcrumbs.ndjson` format may change in a minor release.
+
+**Log lines can contain personal data.** They are your app's console warnings and errors, so they carry whatever your code logs: email addresses, file paths, request details. To keep breadcrumbs without log lines, turn off just the console source:
+
+```ts
+init({
+    database: process.env.BUGSPLAT_DATABASE!,
+    breadcrumbs: { automatic: { console: false } },
+});
+```
+
+Leave your own from the main process, before or after `init()`, or from a renderer. While breadcrumbs are off, `addBreadcrumb()` does nothing and throws no error, so you can leave the calls in place. Entries left before `init()` are dropped if `init()` doesn't turn breadcrumbs on.
 
 ```ts
 import { addBreadcrumb } from '@bugsplat/electron';
@@ -307,7 +318,7 @@ addBreadcrumb('Checkout started', { level: 'info', data: { items: 3 } });
 
 `level` is `debug`, `info` (the default), `warning`, `error` or `fatal`. `data` holds strings, numbers and booleans. An entry's category, message and data together are kept under 512 bytes: a longer message is cut and its data dropped. An entry that repeats the one before it is counted rather than added again. Renderer breadcrumbs travel through the SDK preload, from pages that pass `trustSender`; without the preload they are ignored.
 
-The SDK also adds these, each with its own switch under `automatic`:
+With breadcrumbs on, the SDK also adds these, each with its own switch under `automatic` (all on unless you turn one off):
 
 | Switch       | Category     | What                                                                                 |
 | ------------ | ------------ | ------------------------------------------------------------------------------------ |
@@ -344,12 +355,12 @@ init({
 
 | Option      | Default   | Description                                                                                                                                                     |
 | ----------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`   | `true`    | `false` (or `breadcrumbs: false`) keeps nothing.                                                                                                                |
+| `enabled`   | `true`    | `true` when you pass an options object. `false` (or `breadcrumbs: false`) keeps nothing.                                                                        |
 | `automatic` | all on    | One switch per source above.                                                                                                                                    |
 | `logLevel`  | `warning` | Lowest console level kept as a log line.                                                                                                                        |
 | `beforeAdd` |           | Receives each breadcrumb and log line (`kind` tells them apart) and returns it, changed or not, or `null` to drop it. An entry is dropped if the filter throws. |
 
-**Native crashes.** Native crash reports carry breadcrumbs too. Electron's `crashReporter` can't attach files to a minidump, so with breadcrumbs on the SDK sends minidumps itself, as described in [Native crashes](#native-crashes-with-replay): **a main-process crash is sent at the next launch, not when it happens.** `breadcrumbs: false` turns breadcrumbs off everywhere and, with replay off too, leaves native uploads to Crashpad.
+**Native crashes.** Native crash reports carry breadcrumbs too. Electron's `crashReporter` can't attach files to a minidump, so with breadcrumbs on the SDK sends minidumps itself, as described in [Native crashes](#native-crashes-with-replay): **a main-process crash is sent at the next launch, not when it happens.** With breadcrumbs and replay both off (the default), Crashpad uploads native crashes itself, right away.
 
 **On disk.** The main process keeps breadcrumbs in memory and appends them to `breadcrumbs` in the run's directory, `<userData>/bugsplat/runs/<run id>` (see [Several instances](#several-instances)), so a main-process crash doesn't lose them. A report that run left is sent at a later launch with them; a main-process crash takes all of them, and a renderer, GPU or utility crash those up to it.
 

@@ -50,6 +50,33 @@ describe('init', () => {
         });
         afterEach(() => vi.mocked(app.getPath).mockImplementation(() => '/tmp/fake'));
 
+        it('handles native crashes exactly as without replay and breadcrumbs by default', () => {
+            const client = init({ database: 'fred', main: quiet, logger: null });
+            // The options main's crashReporter.start() gets: Crashpad uploads every dump itself,
+            // from its usual folder, at once, and no dump names a run.
+            expect(startOptions()).toEqual({
+                submitURL: 'https://fred.bugsplat.com/post/electron/v2/crash.php',
+                productName: 'FakeApp',
+                uploadToServer: true,
+                ignoreSystemCrashHandler: true,
+                rateLimit: false,
+                compress: true,
+                extra: {},
+                globalExtra: {
+                    product: 'FakeApp',
+                    version: '1.2.3',
+                    'bugsplat.sdk': expect.stringMatching(/^@bugsplat\/electron\//),
+                },
+            });
+            expect(app.setPath).not.toHaveBeenCalled();
+            expect(client.nativeUploader).toBeNull();
+            expect(client.dumpsCarryBreadcrumbs).toBe(false);
+            expect(client.dumpsCarryReplay).toBe(false);
+            // No run directory either: nothing is kept on disk for a later launch.
+            expect(client.runs).toBeNull();
+            expect(client.breadcrumbs?.enabled).toBe(false);
+        });
+
         it('leaves Crashpad uploading, and creates no uploader, with replay and breadcrumbs off', () => {
             const client = init({
                 database: 'fred',
@@ -102,6 +129,7 @@ describe('init', () => {
         it('uploads dumps itself with breadcrumbs alone', () => {
             const client = init({
                 database: 'fred',
+                breadcrumbs: true,
                 main: quiet,
                 logger: null,
             });
@@ -124,6 +152,7 @@ describe('init', () => {
             const fetchImpl = vi.fn(async () => new Response('{}', { status: 500 }));
             const client = init({
                 database: 'fred',
+                breadcrumbs: true,
                 main: quiet,
                 logger: null,
                 transport: fetchImpl as never,
@@ -140,6 +169,24 @@ describe('init', () => {
                     .slice(1)
                     .map((line) => JSON.parse(line).message),
             ).toEqual(['Starting up', 'Signed in']);
+        });
+
+        it('is off by default: addBreadcrumb() does nothing and reports carry none', async () => {
+            addBreadcrumb('Starting up');
+            const fetchImpl = vi.fn(async () => new Response('{}', { status: 500 }));
+            const client = init({
+                database: 'fred',
+                main: quiet,
+                logger: null,
+                transport: fetchImpl as never,
+            });
+            client.addBreadcrumb('Signed in');
+            addBreadcrumb('Opened settings');
+            expect(client.breadcrumbs?.attachments()).toEqual([]);
+            await client.post(new Error('x'));
+            const body = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1]
+                .body as FormData;
+            expect(body.get('bugsplat-breadcrumbs.ndjson')).toBeNull();
         });
 
         it('keeps nothing when turned off', async () => {

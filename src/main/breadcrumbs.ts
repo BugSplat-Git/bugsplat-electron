@@ -29,8 +29,9 @@ export function breadcrumbsDirectoryOf(runDirectory: string): string {
 
 /**
  * Breadcrumbs and log lines of this session, newest kept, in two lists with their own caps so
- * log lines never push breadcrumbs out. Entries added before `init()` are kept; `configure()`
- * runs them through `beforeAdd` and starts writing everything to disk.
+ * log lines never push breadcrumbs out. Entries added before `init()` are kept until
+ * `configure()`, which drops them when breadcrumbs are off, or runs them through `beforeAdd` and
+ * starts writing everything to disk.
  */
 export class BreadcrumbRecorder {
     private readonly lanes: Record<BreadcrumbEntry['kind'], BreadcrumbEntry[]> = {
@@ -272,7 +273,9 @@ export function resetBreadcrumbsForTests(): void {
 
 /**
  * Leave a breadcrumb: a short message, shown with the next report beside the replay
- * recording, if there is one. Safe to call before `init()`.
+ * recording, if there is one. Experimental. Does nothing while breadcrumbs are off (the
+ * default): turn them on with `breadcrumbs: true` in `init()`. Safe to call before `init()`;
+ * what is added before it is kept only if `init()` turns breadcrumbs on.
  */
 export function addBreadcrumb(message: string, options?: BreadcrumbOptions): void {
     breadcrumbRecorder().add('breadcrumb', message, options);

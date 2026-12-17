@@ -593,6 +593,8 @@ describe("a hang report posted at the next launch carries the hung run's recordi
         pendingOffsetMs: number,
         sameRun = true,
         postedFrom: 'pending' | 'next-launch' = 'next-launch',
+        /** Saved with the report, on the session clock; the file time is then off by an hour. */
+        sessionOffsetMs?: number,
     ) {
         const test = createTestClient();
         const root = tempDir();
@@ -609,6 +611,7 @@ describe("a hang report posted at the next launch carries the hung run's recordi
             serializePendingHang(buildMainHangReport(9000, 'timeout', []), {
                 ...session,
                 replayRunId: sameRun ? hung.replay.runId : randomUUID(),
+                ...(sessionOffsetMs === undefined ? {} : { sessionMs: newest + sessionOffsetMs }),
             }),
         );
         const at = (newest + pendingOffsetMs) / 1000;
@@ -637,6 +640,13 @@ describe("a hang report posted at the next launch carries the hung run's recordi
     it("attaches the hung run's recording, not its own, when another instance posts it", async () => {
         // The instance that recovers first claims the shared pending file of a hung one.
         expect(await scenario(5000, true, 'pending')).toEqual([REPLAY_FILE]);
+    });
+
+    it('goes by the session time saved with the report, not the file time, after a clock change', async () => {
+        // The wall clock went back an hour: the file looks older than the recording.
+        expect(await scenario(-3_600_000, true, 'next-launch', 5000)).toEqual([REPLAY_FILE]);
+        // It went forward: the file looks newer than screenshots taken after the hang.
+        expect(await scenario(3_600_000, true, 'next-launch', -60_000)).toEqual([]);
     });
 
     it('attaches nothing when another run recorded it', async () => {

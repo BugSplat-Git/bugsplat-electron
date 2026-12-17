@@ -228,6 +228,8 @@ describe('delivery and the pending file', () => {
             report,
             session,
         });
+        const timed = savedSession({ sessionMs: 1_800_000_000_123 });
+        expect(parsePendingHang(serializePendingHang(report, timed))?.session).toEqual(timed);
         // The session is required: without it the report could be filed under the wrong release.
         expect(parsePendingHang(JSON.stringify({ format: 1, report }))).toBeNull();
         expect(
@@ -575,7 +577,7 @@ describe('postPendingHang (next launch)', () => {
             const { client, lastBody } = createTestClient();
             const { runs, hungRun } = runsWithHungJournal();
             const current = new BreadcrumbRecorder();
-            current.configure(resolveBreadcrumbs(undefined), {
+            current.configure(resolveBreadcrumbs(true), {
                 sdkVersion: '1.2.3',
                 logger: client.logger,
                 directory: breadcrumbsDirectoryOf(runs.directory),

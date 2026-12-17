@@ -178,8 +178,9 @@ function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: bool
         writeFileSync(join(directory, REPLAY_FILE), previousRecording(runId));
         return directory;
     };
-    const uploader = (runId = mine) =>
+    const uploader = (runId = mine, carries?: { replay: boolean; breadcrumbs: boolean }) =>
         new NativeUploader({
+            carries,
             databasePath: database,
             statePath,
             submitUrl: 'https://fred.bugsplat.com/post/electron/v2/crash.php',
@@ -368,6 +369,24 @@ describe('NativeUploader', () => {
         const lines = test.posted[0].files[BREADCRUMBS_FILE].trim().split('\n');
         expect(lines.map((line) => JSON.parse(line).message)).toEqual([undefined, 'step 1']);
     });
+
+    it.each([
+        { replay: true, breadcrumbs: false },
+        { replay: false, breadcrumbs: true },
+    ])(
+        'sends only the files still turned on when settings change between launches (%o)',
+        async (carries) => {
+            const test = setup();
+            test.addDump(1, 60_000);
+            test.writeRun();
+            writeJournal(test.journalDirectory(test.earlier), NOW - 3_600_000);
+            // Kept with both files at one launch, sent at the next under other settings.
+            expect(await test.uploader().keepEarlierReplays()).toBe(true);
+            expect(await test.uploader(undefined, carries).uploadEarlierDumps()).toBe(1);
+            expect(REPLAY_FILE in test.posted[0].files).toBe(carries.replay);
+            expect(BREADCRUMBS_FILE in test.posted[0].files).toBe(carries.breadcrumbs);
+        },
+    );
 
     it("sends a main-process dump with all of its run's breadcrumbs, whatever the clock did", async () => {
         const test = setup({ replay: false });
@@ -944,12 +963,14 @@ describe('usesSdkNativeUpload', () => {
         resolveOptions(options, { appName: 'a', appVersion: '1' });
 
     it('is on whenever breadcrumbs or replay is on, and says which files dumps carry', () => {
-        const crumbsOnly = resolve({ database: 'fred' });
+        // Both are off by default: Crashpad uploads, as without either feature.
+        expect(usesSdkNativeUpload(resolve({ database: 'fred' }))).toBe(false);
+        const crumbsOnly = resolve({ database: 'fred', breadcrumbs: true });
         expect(usesSdkNativeUpload(crumbsOnly)).toBe(true);
         expect(breadcrumbsOnNativeCrashes(crumbsOnly)).toBe(true);
         expect(replayOnNativeCrashes(crumbsOnly)).toBe(false);
 
-        const replay = resolve({ database: 'fred', replay: true });
+        const replay = resolve({ database: 'fred', replay: true, breadcrumbs: true });
         expect(breadcrumbsOnNativeCrashes(replay)).toBe(true);
         expect(replayOnNativeCrashes(replay)).toBe(true);
 
@@ -969,6 +990,8 @@ describe('usesSdkNativeUpload', () => {
 
     it('is on only with replay or breadcrumbs, native reporting and uploads all on', () => {
         expect(uses({ database: 'fred', replay: true })).toBe(true);
+        expect(uses({ database: 'fred' })).toBe(false);
+        expect(uses({ database: 'fred', breadcrumbs: true })).toBe(true);
         expect(uses({ database: 'fred', breadcrumbs: false })).toBe(false);
         expect(uses({ database: 'fred', replay: false, breadcrumbs: false })).toBe(false);
         expect(uses({ database: 'fred', replay: { intervalMs: 2000 } })).toBe(true);

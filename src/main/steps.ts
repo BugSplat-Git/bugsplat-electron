@@ -182,6 +182,7 @@ export function defaultSteps(): InitStep[] {
                             dump.mtimeMs + NATIVE_UPLOAD_LIMITS.settleMs,
                         ) ?? []),
                     ],
+                    carries: { replay: !!replay, breadcrumbs: !!breadcrumbs },
                     runId: runs.runId,
                     isRunLive: (runId) => runs.isLive(runId),
                     runAttachments: (runId, dump) => {

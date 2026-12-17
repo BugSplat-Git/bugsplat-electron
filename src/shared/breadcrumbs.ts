@@ -103,7 +103,22 @@ export function urlWithoutQuery(url: string): string {
         parsed.hash = '';
         return parsed.href;
     } catch {
-        return url.split(/[?#]/)[0].replace(/^([a-z][\w+.-]*:\/\/)[^/@]*@/i, '$1');
+        // As the URL parser does: tabs and newlines anywhere, and spaces and control characters
+        // at either end, are not part of the URL.
+        const stripped = url.replace(/[\t\n\r]/g, '');
+        let start = 0;
+        let end = stripped.length;
+        while (start < end && stripped.charCodeAt(start) <= 0x20) {
+            start += 1;
+        }
+        while (end > start && stripped.charCodeAt(end - 1) <= 0x20) {
+            end -= 1;
+        }
+        const cleaned = stripped.slice(start, end);
+        const [, prefix = '', authority, path] =
+            /^((?:[a-z][\w+.-]*:)?[\\/]{2})?([^/\\]*)(.*)$/is.exec(cleaned.split(/[?#]/)[0])!;
+        // Credentials end at the last `@` of the authority: a password may contain `@` too.
+        return prefix + authority.slice(authority.lastIndexOf('@') + 1) + path;
     }
 }
 

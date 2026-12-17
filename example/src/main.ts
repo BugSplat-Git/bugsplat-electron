@@ -60,10 +60,13 @@ const bugsplat = init({
     experimentalNativeRendererHangs: true,
     // Experimental: report main-process hangs with main's JavaScript stack.
     experimentalMainProcessHangs: true,
-    // Attach the last 20 seconds of the focused window as screenshots, one a second. They show
-    // everything on screen, typed text included: the page pauses replay with pauseReplay().
+    // Experimental: attach the last 20 seconds of the focused window as screenshots, one a
+    // second. They show everything on screen, typed text included: the page pauses replay with
+    // pauseReplay().
     replay: replayOn,
-    // Breadcrumbs are on by default and go with every report, native crashes included.
+    // Experimental and off by default; the example turns them on. They go with every report,
+    // native crashes included. Log lines can contain personal data: automatic.console: false
+    // keeps breadcrumbs without them.
     breadcrumbs: process.env.BUGSPLAT_BREADCRUMBS !== '0',
     // e2e: prove main-process hang reports go through beforePost when one is set.
     beforePost:

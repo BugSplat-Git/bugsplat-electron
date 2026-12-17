@@ -148,7 +148,7 @@ export interface ResolvedReplayOptions {
     maxSize: number;
 }
 
-/** Automatic breadcrumbs and log lines, each on by default. */
+/** Automatic breadcrumbs and log lines, each on by default once breadcrumbs are on. */
 export interface AutomaticBreadcrumbs {
     /** Pages that fail to load. */
     navigation?: boolean;
@@ -164,7 +164,10 @@ export interface AutomaticBreadcrumbs {
     update?: boolean;
     /** Every error report the SDK sends. */
     error?: boolean;
-    /** Console messages from renderers and the main process, from `logLevel` up, as log lines. */
+    /**
+     * Console messages from renderers and the main process, from `logLevel` up, as log lines.
+     * They can contain personal data (whatever your app logs); `false` turns off just these.
+     */
     console?: boolean;
 }
 
@@ -181,8 +184,9 @@ export interface Breadcrumb {
 
 export type BeforeAddBreadcrumb = (breadcrumb: Breadcrumb) => Breadcrumb | null | undefined | void;
 
+/** Experimental: these options and the breadcrumbs file format may change in a minor release. */
 export interface BreadcrumbsOptions {
-    /** Default `true`. */
+    /** Default `true` when an options object is given; `breadcrumbs` itself is off by default. */
     enabled?: boolean;
     automatic?: AutomaticBreadcrumbs;
     /** Lowest console level kept as a log line. Default `warning`. */
@@ -242,8 +246,10 @@ export interface BugSplatElectronOptions {
      */
     replay?: boolean | ReplayOptions;
     /**
-     * On by default. Keep the last 128 breadcrumbs and 256 log lines and attach them to the
-     * reports the SDK sends. `false` turns them off.
+     * Experimental (the API and file format may change), opt-in, default `false`. Keep the last
+     * 128 breadcrumbs and 256 log lines and attach them to the reports the SDK sends. Log lines
+     * are console output and can contain personal data; `{ automatic: { console: false } }`
+     * keeps breadcrumbs without them. While breadcrumbs are off, `addBreadcrumb()` does nothing.
      */
     breadcrumbs?: boolean | BreadcrumbsOptions;
     transport?: TransportOption;
@@ -356,10 +362,11 @@ export function resolveReplay(
 export function resolveBreadcrumbs(
     value: boolean | BreadcrumbsOptions | undefined,
 ): false | ResolvedBreadcrumbOptions {
-    if (value === false) {
+    // Off unless the app turns breadcrumbs on.
+    if (!value) {
         return false;
     }
-    const options = value === true || value === undefined ? {} : value;
+    const options = value === true ? {} : value;
     if (options.enabled === false) {
         return false;
     }
@@ -382,7 +389,8 @@ export function resolveBreadcrumbs(
 
 /**
  * Whether the SDK uploads native crash dumps itself, with the replay recording and breadcrumbs.
- * It does whenever either is on: Electron's crashReporter can't attach files to a minidump.
+ * It does only when either is on (both are off by default): Electron's crashReporter can't attach
+ * files to a minidump. With both off, Crashpad uploads every dump itself, as without replay.
  */
 export function usesSdkNativeUpload(options: ResolvedOptions): boolean {
     return (

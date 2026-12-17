@@ -155,7 +155,7 @@ export class BugSplatRenderer extends BugSplat {
         });
     }
 
-    /** Leave a breadcrumb in the main process (no effect without the preload bridge). */
+    /** Leave a breadcrumb in the main process (no effect without the preload bridge, or while breadcrumbs are off there, the default). */
     addBreadcrumb(message: string, options?: BreadcrumbOptions): void {
         this.bridge?.addBreadcrumb?.(message, options);
     }
@@ -418,7 +418,10 @@ export async function post(
     return client.post(error, options);
 }
 
-/** Leave a breadcrumb in the main process. Works before `init()` when the preload bridge is there. */
+/**
+ * Leave a breadcrumb in the main process. Works before `init()` when the preload bridge is there.
+ * Does nothing while breadcrumbs are off in the main process (the default).
+ */
 export function addBreadcrumb(message: string, options?: BreadcrumbOptions): void {
     const client = getClient();
     if (client) {
