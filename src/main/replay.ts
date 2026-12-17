@@ -179,7 +179,8 @@ export class ReplayController {
         const current = (): boolean => !this.paused && generation === this.generation;
         this.capturing = true;
         try {
-            if (!(await this.responsive(win)) || !current()) {
+            // The window may have been hidden or minimized while its renderer was asked.
+            if (!(await this.responsive(win)) || !current() || !usable(win)) {
                 return;
             }
             // Stamped before the page is read back and encoded, as the other SDKs do.

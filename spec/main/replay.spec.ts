@@ -425,6 +425,20 @@ describe('ReplayController', () => {
         expect(await frames()).toEqual([]);
     });
 
+    it('takes no screenshot of a window hidden while its renderer was being asked', async () => {
+        const { replay, focus, frames } = controller();
+        const window = fakeWindow();
+        focus(window);
+        window.busy.on = true;
+        const pending = replay.capture();
+        await vi.waitFor(() => expect(window.webContents.executeJavaScript).toHaveBeenCalled());
+        window.state.minimized = true;
+        window.busy.answer();
+        await pending;
+        expect(window.webContents.capturePage).not.toHaveBeenCalled();
+        expect(await frames()).toEqual([]);
+    });
+
     it('takes no screenshot of a renderer busy running JavaScript until it answers', async () => {
         // A screenshot of a hung renderer can keep Chromium from reporting it unresponsive.
         const { replay, focus, frames } = controller();
