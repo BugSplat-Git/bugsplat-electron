@@ -116,7 +116,7 @@ That's it. Throw an error in either process, or call `process.crash()`, and the 
 | `unresponsive`                    | `boolean`                    | `true`                           | Report hung renderers, with the JavaScript stack. Requires serving your UI from a custom protocol; see [Renderer hangs](#renderer-hangs).                                                         |
 | `experimentalNativeRendererHangs` | `boolean`                    | `false`                          | Experimental. End a renderer hung outside JavaScript to capture a minidump of it; see [Renderer hangs outside JavaScript](#renderer-hangs-outside-javascript).                                    |
 | `experimentalMainProcessHangs`    | `boolean`                    | `false`                          | Experimental. Report main-process hangs with main's JavaScript stack; see [Main-process hangs (experimental)](#main-process-hangs-experimental).                                                  |
-| `replay`                          | `boolean \| ReplayOptions`   | `false`                          | Opt-in. Attach screenshots of the focused window from the last 20 seconds. They show everything on screen, typed passwords included; see [Replay](#replay).                                       |
+| `replay`                          | `boolean \| ReplayOptions`   | `false`                          | Experimental, opt-in. Attach screenshots of the focused window from the last 20 seconds. They show everything on screen, typed passwords included; see [Replay](#replay-experimental).            |
 | `transport`                       | `'node' \| 'net' \| fetch`   | `'node'`                         | `'net'` sends JS reports through Electron's network stack from an in-memory session (system proxy, PAC and enterprise certificates; your app's cookies are never sent).                           |
 | `beforePost`                      | `(report) => report \| null` |                                  | Inspect, modify or drop (`null`) every report before it is sent.                                                                                                                                  |
 | `trustSender`                     | `(event) => boolean`         | top-level frames, no `<webview>` | Which renderer frames may read the identity, change it and post reports. Set it if your app loads third-party pages in its own windows (see [Identity and attributes](#identity-and-attributes)). |
@@ -227,9 +227,11 @@ The page goes away, as with Chromium's "Exit page" button, which is why this is 
 
 The watchdog's code ships inside the main bundle, so it works from `app.asar` and in bundled apps. Electron's `nodeCliInspect` fuse doesn't disable it. Until main stalls, it costs one idle worker thread (about 11 MB).
 
-## Replay
+## Replay (experimental)
 
 > **Replay records everything on screen.** It takes screenshots of your app's window, so it captures any text people type, including passwords, and anything else the window shows. Replay is off by default. Call `pauseReplay()` before a screen shows passwords, payment or account details, and `resumeReplay()` after it closes, or leave replay off.
+
+Replay is experimental: its options and the `bugsplat-replay.bsr` format may change in a minor release.
 
 `replay: true` takes a screenshot of the focused window once a second and keeps the last 20. The screenshots are attached to the crash, error and hang reports the SDK sends, as one file, `bugsplat-replay.bsr`. This is the same format the BugSplat Unity, Unreal and native SDKs use, and BugSplat shows it on the crash's page. Nothing is uploaded unless a report is sent, and feedback reports never carry screenshots.
 

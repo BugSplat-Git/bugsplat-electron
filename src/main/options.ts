@@ -123,6 +123,7 @@ export type BeforePostHook = (
 
 export type TrustSender = (event: IpcMainInvokeEvent | IpcMainEvent) => boolean;
 
+/** Experimental: these options and the file format may change in a minor release. */
 export interface ReplayOptions {
     /** Milliseconds between screenshots. Default 1000 (one a second), at least 100. */
     intervalMs?: number;
@@ -180,9 +181,10 @@ export interface BugSplatElectronOptions {
      */
     experimentalMainProcessHangs?: boolean;
     /**
-     * Opt-in, default `false`. Take a screenshot of the focused window once a second, keep the
-     * last 20 and attach them to crash, error and hang reports. Screenshots show everything on
-     * screen, including what people type: pause it around sensitive screens with `pauseReplay()`.
+     * Experimental (the API and file format may change), opt-in, default `false`. Take a
+     * screenshot of the focused window once a second, keep the last 20 and attach them to crash,
+     * error and hang reports. Screenshots show everything on screen, including what people type:
+     * pause it around sensitive screens with `pauseReplay()`.
      */
     replay?: boolean | ReplayOptions;
     transport?: TransportOption;
@@ -265,10 +267,8 @@ function clampInteger(
     min: number,
     max: number,
 ): number {
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
-        return fallback;
-    }
-    return Math.min(max, Math.max(min, Math.round(value)));
+    const chosen = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+    return Math.min(max, Math.max(min, Math.round(chosen)));
 }
 
 export function resolveReplay(

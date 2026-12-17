@@ -254,7 +254,8 @@ export class RunRegistry {
             return true;
         }
         try {
-            mkdirSync(this.directory, { recursive: true });
+            // Owner-only: replay and breadcrumbs keep what the user saw and did here.
+            mkdirSync(this.directory, { recursive: true, mode: 0o700 });
             this.release = this.liveness.acquire(this.directory);
             return true;
         } catch (error) {

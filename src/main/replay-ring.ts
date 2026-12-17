@@ -11,7 +11,7 @@
  * its CRC matches, so a copy taken mid-write loses that one frame rather than misplacing it.
  */
 import type { BugSplatAttachment } from 'bugsplat';
-import { closeSync, openSync, promises as fs, writeSync } from 'node:fs';
+import { closeSync, fchmodSync, openSync, promises as fs, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Logger } from '../shared/logger';
 
@@ -156,7 +156,13 @@ export class ReplayRing {
      */
     openFile(path: string): boolean {
         try {
-            this.fd = openSync(path, 'w');
+            // Owner-only: the screenshots show whatever was on screen.
+            this.fd = openSync(path, 'w', 0o600);
+            try {
+                fchmodSync(this.fd, 0o600);
+            } catch {
+                // An existing file on a file system without POSIX modes.
+            }
             writeSync(this.fd, this.blob, 0, this.blob.length, 0);
             return true;
         } catch (error) {
