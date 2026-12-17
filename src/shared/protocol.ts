@@ -15,12 +15,6 @@ export const CHANNELS = {
     update: 'bugsplat:update',
     /** renderer → main, `ipcRenderer.invoke`, `{ paused: boolean }`. */
     replay: 'bugsplat:replay',
-    /** replay preload → main, `ipcRenderer.invoke`, answered with `ReplayReadyResponse | null`. */
-    replayReady: 'bugsplat:replay-ready',
-    /** replay preload → main, `ipcRenderer.send`, serialized rrweb events (`string[]`). */
-    replayEvents: 'bugsplat:replay-events',
-    /** main → replay preload, `ReplayControlMessage`. */
-    replayControl: 'bugsplat:replay-control',
     /** main → frame, `webFrameMain.send`. */
     identity: 'bugsplat:identity',
     /** renderer → main, `ipcRenderer.send`, `BreadcrumbMessage`. */
@@ -132,29 +126,6 @@ export interface PostRequest {
 export interface PostResult {
     error: string | null;
     response: unknown;
-}
-
-export interface ReplayRecordConfig {
-    checkoutEveryMs: number;
-    maskAllInputs: boolean;
-    maskTextSelector?: string;
-    maskTextClass?: string;
-    blockSelector?: string;
-    blockClass?: string;
-    recordCanvas: boolean;
-    inlineImages: boolean;
-    collectFonts: boolean;
-}
-
-export interface ReplayReadyResponse {
-    config: ReplayRecordConfig;
-    record: boolean;
-    /** The main process's session clock when it answered. */
-    clockMs: number;
-}
-
-export interface ReplayControlMessage {
-    record: boolean;
 }
 
 export interface IdentityMessage {

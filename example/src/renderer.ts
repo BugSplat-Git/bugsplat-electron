@@ -184,7 +184,7 @@ client.onIdentity((identity) =>
     log(`identity from main: seq ${identity.seq}, email ${identity.email || '-'}`),
 );
 
-// Stop recording while sensitive content is on screen; resuming starts a fresh snapshot.
+// Stop taking screenshots while sensitive content is on screen.
 const replayToggle = document.getElementById('replay-toggle') as HTMLButtonElement;
 let replayPaused = false;
 replayToggle.addEventListener('click', () => {

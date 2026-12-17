@@ -31,23 +31,25 @@ import {
 } from '../../src/main/options';
 import { BREADCRUMBS_FILE, JOURNAL_FILES } from '../../src/main/breadcrumb-journal';
 import { RUN_CRASH_KEY } from '../../src/main/native';
-import { REPLAY_MANIFEST, SEGMENT_FILES } from '../../src/main/replay-segments';
+import { REPLAY_FILE, ReplayRing } from '../../src/main/replay-ring';
 import { buildMinidump } from '../helpers/minidump';
 
 const NOW = 1_800_000_000_000;
 const DAY = 24 * 60 * 60 * 1000;
-const PREVIOUS_MANIFEST = JSON.stringify({
-    version: 1,
-    sdk: 'electron',
-    format: 'rrweb',
-    rrwebVersion: '2.3.1',
-    checkoutEveryMs: 15000,
-    width: 800,
-    height: 600,
-    files: [SEGMENT_FILES[0]],
-});
-const PREVIOUS_SEGMENT =
-    '{"type":4,"data":{"width":800,"height":600},"timestamp":1}\n{"type":2,"data":{},"timestamp":2}\n';
+/** The recording a run leaves: a small BSR1 ring with one frame, as the multipart text of it. */
+function previousRecording(runId: string): Buffer {
+    const ring = new ReplayRing({
+        slotCount: 2,
+        slotCapacity: 4096,
+        intervalMs: 1000,
+        maxSize: 640,
+        sessionStartMs: NOW - DAY,
+        sdkVersion: '1.0.0',
+        runId,
+    });
+    ring.add(Buffer.from('\xff\xd8 a frame', 'latin1'), 1, 1, NOW - DAY);
+    return ring.blob;
+}
 const uuid = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
 
 const parameters = {
@@ -137,7 +139,10 @@ function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: bool
             if (typeof value === 'string') {
                 fields[name] = value;
             } else {
-                files[name] = name === 'upload_file_minidump' ? value.name : await value.text();
+                files[name] =
+                    name === 'upload_file_minidump'
+                        ? value.name
+                        : Buffer.from(await value.arrayBuffer()).toString('latin1');
             }
         }
         if (next instanceof Error) {
@@ -148,7 +153,7 @@ function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: bool
     });
     const logger = { log: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const currentAttachments = vi.fn(async () => [
-        { filename: REPLAY_MANIFEST, data: new TextEncoder().encode('{"current":true}') },
+        { filename: REPLAY_FILE, data: new TextEncoder().encode('{"current":true}') },
     ]);
     /** A dump written by `run` (by default the earlier run; null: one that names no run). */
     const addDump = (
@@ -170,11 +175,7 @@ function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: bool
     const writeRun = (runId = earlier) => {
         const directory = runDirectory(runId);
         mkdirSync(directory, { recursive: true });
-        writeFileSync(
-            join(directory, REPLAY_MANIFEST),
-            JSON.stringify({ ...JSON.parse(PREVIOUS_MANIFEST), runId }),
-        );
-        writeFileSync(join(directory, SEGMENT_FILES[0]), PREVIOUS_SEGMENT);
+        writeFileSync(join(directory, REPLAY_FILE), previousRecording(runId));
         return directory;
     };
     const uploader = (runId = mine) =>
@@ -221,6 +222,8 @@ function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: bool
         earlier,
         live,
         advance: (ms: number) => (now += ms),
+        /** The recording the earlier run left, as the posted form carries it. */
+        previous: () => previousRecording(earlier).toString('latin1'),
     };
 }
 
@@ -293,16 +296,16 @@ describe('upload request', () => {
         const form = buildUploadForm(
             { product: 'App', 'bugsplat.sdk': '@bugsplat/electron/1' },
             { id: uuid(1), data: new Uint8Array([1, 2]) },
-            [{ filename: REPLAY_MANIFEST, data: new Uint8Array([3]) }],
+            [{ filename: REPLAY_FILE, data: new Uint8Array([3]) }],
         );
         expect([...form.keys()]).toEqual([
             'product',
             'bugsplat.sdk',
             'upload_file_minidump',
-            REPLAY_MANIFEST,
+            REPLAY_FILE,
         ]);
         expect((form.get('upload_file_minidump') as File).name).toBe(`${uuid(1)}.dmp`);
-        expect((form.get(REPLAY_MANIFEST) as File).name).toBe(REPLAY_MANIFEST);
+        expect((form.get(REPLAY_FILE) as File).name).toBe(REPLAY_FILE);
     });
 });
 
@@ -340,8 +343,7 @@ describe('NativeUploader', () => {
         });
         expect(post.files).toEqual({
             upload_file_minidump: `${uuid(1)}.dmp`,
-            [REPLAY_MANIFEST]: PREVIOUS_MANIFEST,
-            [SEGMENT_FILES[0]]: PREVIOUS_SEGMENT,
+            [REPLAY_FILE]: test.previous(),
         });
         expect(test.state().reports[uuid(1)].status).toBe('sent');
 
@@ -410,7 +412,7 @@ describe('NativeUploader', () => {
         same.addDump(1, 60_000);
         await same.uploader().uploadEarlierDumps();
         expect(Object.keys(same.posted[0].files).sort()).toEqual(
-            [BREADCRUMBS_FILE, REPLAY_MANIFEST, SEGMENT_FILES[0], 'upload_file_minidump'].sort(),
+            [BREADCRUMBS_FILE, REPLAY_FILE, 'upload_file_minidump'].sort(),
         );
     });
 
@@ -425,7 +427,7 @@ describe('NativeUploader', () => {
         // The run's directory may be gone by a later launch.
         rmSync(dirname(directory), { recursive: true, force: true });
         expect(await test.uploader().uploadEarlierDumps()).toBe(1);
-        expect(test.posted[0].files[SEGMENT_FILES[0]]).toBe(PREVIOUS_SEGMENT);
+        expect(test.posted[0].files[REPLAY_FILE]).toBe(test.previous());
         expect(existsSync(join(test.root, 'native-upload-replays', uuid(1)))).toBe(false);
     });
 
@@ -583,14 +585,11 @@ describe('NativeUploader', () => {
             test.uploader().keepEarlierReplays(),
         ]);
         const kept = join(test.root, 'native-upload-replays', uuid(1));
-        expect(JSON.parse(readFileSync(join(kept, 'files.json'), 'utf8'))).toEqual([
-            REPLAY_MANIFEST,
-            SEGMENT_FILES[0],
-        ]);
+        expect(JSON.parse(readFileSync(join(kept, 'files.json'), 'utf8'))).toEqual([REPLAY_FILE]);
         expect(readdirSync(join(test.root, 'native-upload-replays.tmp'))).toEqual([]);
         expect(test.logger.warn).not.toHaveBeenCalled();
         expect(await test.uploader().uploadEarlierDumps()).toBe(1);
-        expect(test.posted[0].files[SEGMENT_FILES[0]]).toBe(PREVIOUS_SEGMENT);
+        expect(test.posted[0].files[REPLAY_FILE]).toBe(test.previous());
     });
 
     it('leaves the dumps of another instance that is still running to it', async () => {
@@ -612,7 +611,7 @@ describe('NativeUploader', () => {
         test.live.delete(test.earlier);
         expect(await test.uploader().uploadEarlierDumps()).toBe(2);
         for (const post of test.posted) {
-            expect(post.files[SEGMENT_FILES[0]]).toBe(PREVIOUS_SEGMENT);
+            expect(post.files[REPLAY_FILE]).toBe(test.previous());
         }
     });
 
@@ -623,7 +622,7 @@ describe('NativeUploader', () => {
         test.advance(10_000);
         test.addDump(2, 2_000);
         expect(await uploader.onProcessGone()).toBe(1);
-        expect(test.posted[0].files[SEGMENT_FILES[0]]).toBe(PREVIOUS_SEGMENT);
+        expect(test.posted[0].files[REPLAY_FILE]).toBe(test.previous());
         expect(test.currentAttachments).not.toHaveBeenCalled();
     });
 
@@ -672,7 +671,7 @@ describe('NativeUploader', () => {
         expect(existsSync(join(test.root, 'native-upload-replays', uuid(1)))).toBe(false);
         test.writeRun();
         expect(await test.uploader().uploadEarlierDumps()).toBe(1);
-        expect(test.posted[0].files[SEGMENT_FILES[0]]).toBe(PREVIOUS_SEGMENT);
+        expect(test.posted[0].files[REPLAY_FILE]).toBe(test.previous());
     });
 
     it('makes each gone process wait for a dump of its own', async () => {
@@ -725,7 +724,7 @@ describe('NativeUploader', () => {
         expect(await test.uploader().keepEarlierReplays()).toBe(true);
     });
 
-    it.each([REPLAY_MANIFEST, SEGMENT_FILES[0]])(
+    it.each([REPLAY_FILE])(
         'reports a recording whose %s could not be read, so runs are not swept yet',
         async (file) => {
             const test = setup();
@@ -740,7 +739,7 @@ describe('NativeUploader', () => {
             const uploader = test.uploader();
             expect(await uploader.keepEarlierReplays()).toBe(true);
             expect(await uploader.uploadEarlierDumps()).toBe(1);
-            expect(test.posted[0].files[SEGMENT_FILES[0]]).toBe(PREVIOUS_SEGMENT);
+            expect(test.posted[0].files[REPLAY_FILE]).toBe(test.previous());
         },
     );
 
@@ -804,7 +803,7 @@ describe('NativeUploader', () => {
         expect(await uploader.onProcessGone()).toBe(1);
         expect(test.posted).toHaveLength(1);
         expect(test.posted[0].files.upload_file_minidump).toBe(`${uuid(2)}.dmp`);
-        expect(test.posted[0].files[REPLAY_MANIFEST]).toBe('{"current":true}');
+        expect(test.posted[0].files[REPLAY_FILE]).toBe('{"current":true}');
         expect(await uploader.onProcessGone()).toBe(0);
         expect(test.posted).toHaveLength(1);
     });
@@ -825,7 +824,7 @@ describe('NativeUploader', () => {
             stop();
         }
         expect(test.posted).toHaveLength(1);
-        expect(test.posted[0].files[REPLAY_MANIFEST]).toBe('{"current":true}');
+        expect(test.posted[0].files[REPLAY_FILE]).toBe('{"current":true}');
     });
 
     it('sends a dump written this run before the watcher started', async () => {
@@ -938,7 +937,7 @@ describe('usesSdkNativeUpload', () => {
         expect(uses({ database: 'fred', replay: true })).toBe(true);
         expect(uses({ database: 'fred', breadcrumbs: false })).toBe(false);
         expect(uses({ database: 'fred', replay: false, breadcrumbs: false })).toBe(false);
-        expect(uses({ database: 'fred', replay: { maskAllInputs: false } })).toBe(true);
+        expect(uses({ database: 'fred', replay: { intervalMs: 2000 } })).toBe(true);
         expect(uses({ database: 'fred', replay: true, native: false })).toBe(false);
         expect(uses({ database: 'fred', replay: true, native: { uploadToServer: false } })).toBe(
             false,

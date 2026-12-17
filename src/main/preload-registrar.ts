@@ -18,12 +18,7 @@ interface SessionLike {
 }
 
 /** Register the preload into one session (idempotent). */
-export function registerInto(
-    ses: Session,
-    filePath: string,
-    logger: Logger,
-    id: string = PRELOAD_ID,
-): void {
+export function registerInto(ses: Session, filePath: string, logger: Logger): void {
     const target = ses as unknown as SessionLike;
     try {
         if (typeof target.registerPreloadScript === 'function') {
@@ -31,7 +26,7 @@ export function registerInto(
             if (existing.some((script) => script.filePath === filePath)) {
                 return;
             }
-            target.registerPreloadScript({ type: 'frame', id, filePath });
+            target.registerPreloadScript({ type: 'frame', id: PRELOAD_ID, filePath });
             return;
         }
         if (typeof target.setPreloads === 'function') {
@@ -65,16 +60,8 @@ export function registerPreloadEverywhere(
     options: ResolvedPreloadOptions,
     logger: Logger,
     deps: RegistrarDeps = defaultDeps(),
-    script?: { filePath: string; id: string },
 ): () => void {
-    const filePath = script?.filePath ?? resolvePreloadPath(options.path);
-    const id = script?.id ?? PRELOAD_ID;
-    if (script && !deps.exists(filePath)) {
-        logger.warn(
-            `replay preload not found at ${filePath}; nothing will be recorded. If your bundler inlines @bugsplat/electron, import "@bugsplat/electron/replay" from your own preload.`,
-        );
-        return () => undefined;
-    }
+    const filePath = resolvePreloadPath(options.path);
     if (!deps.exists(filePath)) {
         logger.warn(
             `preload not found at ${filePath}; renderer error reporting and identity sync are disabled. ` +
@@ -89,7 +76,7 @@ export function registerPreloadEverywhere(
             return;
         }
         seen.add(ses);
-        registerInto(ses, filePath, logger, id);
+        registerInto(ses, filePath, logger);
     };
 
     if (options.sessions !== 'all') {

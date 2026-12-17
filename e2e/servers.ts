@@ -13,6 +13,8 @@ export interface CapturedFile {
     /** First bytes of the file (e.g. `MDMP` for minidumps). */
     magic: string;
     text?: string;
+    /** The whole file, for replay recordings (`.bsr`). */
+    data?: Buffer;
 }
 
 export interface CapturedRequest {
@@ -58,6 +60,9 @@ async function parseMultipart(
             (!value.type.includes('octet') || /\.(nd)?json$/.test(name))
         ) {
             file.text = await value.text();
+        }
+        if (name.endsWith('.bsr')) {
+            file.data = Buffer.from(await value.arrayBuffer());
         }
         files[name] = file;
     }

@@ -9,7 +9,7 @@ import { readBreadcrumbDirectory } from './breadcrumb-journal';
 import { readMinidumpUploadInfo } from './minidump';
 import { RUN_CRASH_KEY } from './native';
 import type { FetchLike } from './options';
-import { readReplayDirectory } from './replay-segments';
+import { readReplayDirectory } from './replay-ring';
 
 export const NATIVE_UPLOAD_LIMITS = {
     /** Dumps from earlier runs sent per launch, newest first; the rest wait for the next launch. */

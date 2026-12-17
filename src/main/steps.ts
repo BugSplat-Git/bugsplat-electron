@@ -21,7 +21,7 @@ import {
     defaultBreadcrumbSourceDeps,
     installBreadcrumbSources,
 } from './signals/breadcrumb-sources';
-import { installReplay, replayDirectoryOf, replayPreloadPath } from './replay';
+import { installReplay, replayDirectoryOf } from './replay';
 import { createFetch } from './transport';
 import { RunRegistry } from './runs';
 
@@ -96,7 +96,11 @@ export function defaultSteps(): InitStep[] {
                     // A run that quits leaves nothing behind, unless a child process's crash
                     // is still waiting for its dump; one that crashes or is killed keeps its
                     // directory for the next launch.
-                    app.on('quit', () => runs.end(client.nativeUploader?.preserving ?? false));
+                    app.on('quit', () => {
+                        // Windows can't remove a directory holding an open file.
+                        client.replay?.close();
+                        runs.end(client.nativeUploader?.preserving ?? false);
+                    });
                 }
                 // With the SDK sending dumps, runs that are over are removed only once their
                 // recordings were kept for the dumps they left.
@@ -147,25 +151,7 @@ export function defaultSteps(): InitStep[] {
                     );
                     return;
                 }
-                const trustSender = options.trustSender ?? trustTopLevelFrames;
-                client.replay = installReplay(
-                    options.replay,
-                    logger,
-                    (event) => {
-                        try {
-                            return trustSender(event) === true;
-                        } catch {
-                            return false;
-                        }
-                    },
-                    client.runs,
-                );
-                if (options.preload !== false && options.preload.register) {
-                    registerPreloadEverywhere(options.preload, logger, undefined, {
-                        filePath: replayPreloadPath,
-                        id: 'bugsplat-replay',
-                    });
-                }
+                client.replay = installReplay(options.replay, logger, client.runs, __SDK_VERSION__);
             },
         },
 
