@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+    mkdtempSync,
+    readFileSync,
+    readdirSync,
+    statSync,
+    utimesSync,
+    writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -167,6 +174,10 @@ describe('BSR1 ring', () => {
         const directory = tempDir();
         const ring = new ReplayRing(ringConfig());
         expect(ring.openFile(join(directory, REPLAY_FILE))).toBe(true);
+        if (process.platform !== 'win32') {
+            // Only the user who ran the app can read the screenshots.
+            expect(statSync(join(directory, REPLAY_FILE)).mode & 0o777).toBe(0o600);
+        }
         for (let n = 1; n <= 4; n++) {
             ring.add(jpeg(`frame ${n}`, 400 - n * 50), 1, 1, n);
         }
@@ -199,6 +210,8 @@ describe('resolveReplay', () => {
         expect(resolveReplay({ frameCount: 120, slotCapacityKB: 1024 })).toMatchObject({
             frameCount: 15,
         });
+        // The default frame count obeys the same limit.
+        expect(resolveReplay({ slotCapacityKB: 1024 })).toMatchObject({ frameCount: 15 });
     });
 });
 
@@ -392,6 +405,24 @@ describe('ReplayController', () => {
         expect(timers.set).toHaveBeenCalledTimes(2);
         await replay.capture();
         expect(await frames()).toHaveLength(1);
+    });
+
+    it('drops a screenshot started before a pause even when replay resumes before it arrives', async () => {
+        const { replay, focus, frames } = controller();
+        replay.install();
+        const window = fakeWindow();
+        focus(window);
+        let finish!: (image: unknown) => void;
+        window.webContents.capturePage.mockImplementationOnce(
+            () => new Promise((resolve) => (finish = resolve as never)),
+        );
+        const pending = replay.capture();
+        await vi.waitFor(() => expect(window.webContents.capturePage).toHaveBeenCalled());
+        replay.pause();
+        replay.resume();
+        finish(nativeImage({ label: 'secret', width: 100, height: 100 }, []));
+        await pending;
+        expect(await frames()).toEqual([]);
     });
 
     it('takes no screenshot of a renderer busy running JavaScript until it answers', async () => {
