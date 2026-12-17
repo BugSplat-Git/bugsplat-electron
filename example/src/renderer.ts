@@ -113,7 +113,9 @@ async function runRendererScenario(name: string): Promise<void> {
         }
         case 'renderer-crash':
             console.error('Crashing the renderer on purpose');
-            window.demo.crashRenderer();
+            // Let the breadcrumb and log line above reach the main process first: a crash in
+            // the same task can drop messages the renderer has not sent yet.
+            setTimeout(() => window.demo.crashRenderer(), 100);
             return;
         case 'renderer-hang':
             // A long-running JavaScript loop: the kind of hang whose call stack Electron can collect.
