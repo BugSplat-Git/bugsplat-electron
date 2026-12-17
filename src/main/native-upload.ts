@@ -182,7 +182,16 @@ function parseState(text: string): UploadState | null {
 export async function listDumps(databasePath: string): Promise<Dump[]> {
     const dumps = new Map<string, Dump>();
     for (const directory of REPORT_DIRECTORIES) {
-        const names = await fs.readdir(join(databasePath, directory)).catch(() => [] as string[]);
+        // A missing directory has no dumps; any other error is thrown, so no pass mistakes an
+        // unreadable directory for an empty one and removes recordings its dumps still need.
+        const names = await fs
+            .readdir(join(databasePath, directory))
+            .catch((error: NodeJS.ErrnoException) => {
+                if (error?.code === 'ENOENT') {
+                    return [] as string[];
+                }
+                throw error;
+            });
         for (const name of names) {
             const match = DUMP_NAME.exec(name);
             if (!match) {
@@ -283,8 +292,6 @@ export class NativeUploader {
     private retrySave: ReturnType<typeof setTimeout> | undefined;
     /** Dumps a process-gone notification has already waited for. */
     private readonly goneDumps = new Set<string>();
-    /** A dump or its recording could not be read, or kept, since `keepEarlierReplays()` started. */
-    private keepFailed = false;
     /** Entries pruned this run: never brought back from another instance's copy. */
     private readonly pruned = new Set<string>();
     private chain: Promise<unknown> = Promise.resolve();
@@ -318,9 +325,7 @@ export class NativeUploader {
         const dumps = (await this.earlierDumps()).filter(
             (dump) => this.now() - dump.mtimeMs <= NATIVE_UPLOAD_LIMITS.maxAgeMs,
         );
-        this.keepFailed = false;
-        await this.takeable(dumps);
-        return !this.keepFailed;
+        return (await this.take(dumps)).complete;
     }
 
     /** Send dumps left by earlier runs. Resolves how many were sent. */
@@ -499,6 +504,17 @@ export class NativeUploader {
      * run carries no recording, as it can't be told whose it is.
      */
     private async takeable(dumps: readonly Dump[]): Promise<Dump[]> {
+        return (await this.take(dumps)).dumps;
+    }
+
+    /**
+     * `takeable()`, plus whether every dump's run was read and every earlier run's recording
+     * kept. A dump whose earlier recording couldn't be read or kept is withheld, and its run
+     * directory stays, so a later pass sends it with its recording rather than without. Each
+     * pass keeps its own result, so passes that overlap never report each other's failures.
+     */
+    private async take(dumps: readonly Dump[]): Promise<{ dumps: Dump[]; complete: boolean }> {
+        let complete = true;
         const mine: Dump[] = [];
         const earlier: Array<{ dump: Dump; runId: string }> = [];
         const result: Dump[] = [];
@@ -506,13 +522,12 @@ export class NativeUploader {
             const run = await this.runOf(dump);
             if (run === undefined) {
                 // Its run is unknown for now, so no run may be removed yet.
-                this.keepFailed = true;
+                complete = false;
                 continue;
             }
             if (run === 'live') {
                 continue;
             }
-            result.push(dump);
             if (run === 'self') {
                 mine.push(dump);
             } else if (run !== null) {
@@ -520,29 +535,38 @@ export class NativeUploader {
                     dump: { ...dump, processType: this.processTypes.get(dump.id) },
                     runId: run,
                 });
+                continue;
             }
+            result.push(dump);
         }
         await this.keepCurrentReplay(mine);
         if (earlier.length) {
             await this.preparing(async () => {
                 for (const { dump, runId } of earlier) {
-                    if (!(await this.keptReplay(dump.id))) {
-                        const recording = await this.deps
-                            .runAttachments(runId, dump)
-                            .catch((error: unknown): BugSplatAttachment[] => {
-                                this.keepFailed = true;
-                                this.deps.logger.warn(
-                                    `cannot read the files for crash dump ${dump.id}`,
-                                    error,
-                                );
-                                return [];
-                            });
-                        await this.keepReplay(dump.id, recording);
+                    if (await this.keptReplay(dump.id)) {
+                        result.push(dump);
+                        continue;
+                    }
+                    let recording: BugSplatAttachment[];
+                    try {
+                        recording = await this.deps.runAttachments(runId, dump);
+                    } catch (error) {
+                        complete = false;
+                        this.deps.logger.warn(
+                            `cannot read the files for crash dump ${dump.id}`,
+                            error,
+                        );
+                        continue;
+                    }
+                    if (await this.keepReplay(dump.id, recording)) {
+                        result.push(dump);
+                    } else {
+                        complete = false;
                     }
                 }
             });
         }
-        return result;
+        return { dumps: result, complete };
     }
 
     /**
@@ -594,10 +618,13 @@ export class NativeUploader {
      * directory of its own and then renamed into place, so another instance sharing the crash
      * database never mixes its files with this one's: the first rename wins.
      */
-    private async keepReplay(id: string, recording: readonly BugSplatAttachment[]): Promise<void> {
-        // Nothing to keep (or it couldn't be read): a later pass may still find it.
+    private async keepReplay(
+        id: string,
+        recording: readonly BugSplatAttachment[],
+    ): Promise<boolean> {
+        // Nothing to keep: the dump goes without a recording.
         if (!recording.length || (await this.keptReplay(id))) {
-            return;
+            return true;
         }
         const staging = join(this.replayStaging, `${id}.${process.pid}-${randomUUID()}`);
         try {
@@ -615,9 +642,10 @@ export class NativeUploader {
                     throw error;
                 }
             });
+            return true;
         } catch (error) {
-            this.keepFailed = true;
             this.deps.logger.warn(`cannot keep the recording for crash dump ${id}`, error);
+            return false;
         } finally {
             await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
         }

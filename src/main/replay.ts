@@ -64,6 +64,8 @@ function usable(win: CaptureWindow | null | undefined): win is CaptureWindow {
 export class ReplayController {
     readonly ring: ReplayRing;
     private paused = false;
+    /** Bumped on every pause, so a screenshot started before it is never kept. */
+    private generation = 0;
     private timer: unknown = null;
     private capturing = false;
     private failing = false;
@@ -107,7 +109,7 @@ export class ReplayController {
     /** Create the directory and the file the recording is kept in. */
     prepareDirectory(): void {
         try {
-            mkdirSync(this.deps.directory, { recursive: true });
+            mkdirSync(this.deps.directory, { recursive: true, mode: 0o700 });
         } catch (error) {
             this.deps.logger.warn(`replay: cannot prepare ${this.deps.directory}`, error);
             return;
@@ -134,6 +136,7 @@ export class ReplayController {
             return;
         }
         this.paused = true;
+        this.generation++;
         this.stop();
     }
 
@@ -172,15 +175,17 @@ export class ReplayController {
         if (!win) {
             return;
         }
+        const generation = this.generation;
+        const current = (): boolean => !this.paused && generation === this.generation;
         this.capturing = true;
         try {
-            if (!(await this.responsive(win))) {
+            if (!(await this.responsive(win)) || !current()) {
                 return;
             }
             // Stamped before the page is read back and encoded, as the other SDKs do.
             const time = this.deps.now();
             const image = await win.webContents.capturePage();
-            if (this.paused || image.isEmpty()) {
+            if (!current() || image.isEmpty()) {
                 return;
             }
             this.store(image, time);
