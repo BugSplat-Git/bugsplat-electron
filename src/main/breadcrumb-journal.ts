@@ -5,10 +5,12 @@
 import type { BugSplatAttachment } from 'bugsplat';
 import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
-import { BREADCRUMB_LIMITS, type FittedBreadcrumb } from '../shared/breadcrumbs';
+import { BREADCRUMB_LIMITS, levelRank, type FittedBreadcrumb } from '../shared/breadcrumbs';
 import type { Logger } from '../shared/logger';
+import { BREADCRUMBS_FILE, BSB1, BreadcrumbRing, DEFAULT_LANES } from './breadcrumb-ring';
+import { uuidBytes } from './replay-ring';
 
-export const BREADCRUMBS_FILE = 'bugsplat-breadcrumbs.ndjson';
+export { BREADCRUMBS_FILE };
 export const JOURNAL_FILES = ['breadcrumbs-0.ndjson', 'breadcrumbs-1.ndjson'] as const;
 
 const JOURNAL_FORMAT = 'bugsplat-breadcrumbs-journal';
@@ -27,6 +29,8 @@ export interface BreadcrumbEntry extends FittedBreadcrumb {
 export interface BreadcrumbSession {
     sdkVersion: string;
     sessionStartMs: number;
+    /** The run (`RunRegistry.runId`), written as the session id the replay recording also has. */
+    runId?: string;
 }
 
 interface JournalHeader extends BreadcrumbSession {
@@ -70,38 +74,7 @@ export function capAndOrder(entries: Iterable<BreadcrumbEntry>): BreadcrumbEntry
     );
 }
 
-/** The file a report carries: a header line, then one entry per line. */
-export function formatBreadcrumbs(
-    session: BreadcrumbSession,
-    entries: readonly BreadcrumbEntry[],
-): string {
-    const header = {
-        kind: 'header',
-        format: 'bugsplat-breadcrumbs',
-        version: 1,
-        sdk: 'electron',
-        sdkVersion: session.sdkVersion,
-        sessionStartMs: session.sessionStartMs,
-    };
-    const lines = [JSON.stringify(header)];
-    for (const entry of entries) {
-        lines.push(
-            JSON.stringify({
-                kind: entry.kind,
-                timeMs: entry.timeMs,
-                lastTimeMs: entry.lastTimeMs,
-                repeat: entry.repeat,
-                level: entry.level,
-                category: entry.category,
-                message: entry.message,
-                ...(entry.data ? { data: entry.data } : {}),
-                ...(entry.truncated ? { truncated: true } : {}),
-            }),
-        );
-    }
-    return `${lines.join('\n')}\n`;
-}
-
+/** The `breadcrumbs.bsb` a report carries, or nothing when there are no entries. */
 export function breadcrumbsAttachment(
     session: BreadcrumbSession,
     entries: readonly BreadcrumbEntry[],
@@ -109,12 +82,26 @@ export function breadcrumbsAttachment(
     if (!entries.length) {
         return [];
     }
-    return [
-        {
-            filename: BREADCRUMBS_FILE,
-            data: new TextEncoder().encode(formatBreadcrumbs(session, entries)),
-        },
-    ];
+    const ring = new BreadcrumbRing(DEFAULT_LANES, {
+        sessionStartUs: session.sessionStartMs * 1000,
+        sdk: 'electron',
+        sdkVersion: session.sdkVersion,
+        sessionId: uuidBytes(session.runId),
+    });
+    const lanes = { breadcrumb: 0, log: 1 };
+    for (const entry of [...entries].sort((a, b) => a.seq - b.seq)) {
+        ring.write(lanes[entry.kind], {
+            timeUs: entry.timeMs * 1000,
+            lastTimeUs: entry.lastTimeMs * 1000,
+            repeat: entry.repeat,
+            level: levelRank(entry.level),
+            flags: entry.truncated ? BSB1.flagMessageTruncated : 0,
+            category: entry.category,
+            message: entry.message,
+            data: entry.data ? JSON.stringify(entry.data) : '',
+        });
+    }
+    return [{ filename: BREADCRUMBS_FILE, data: new Uint8Array(ring.blob) }];
 }
 
 export interface BreadcrumbJournalOptions {
@@ -414,7 +401,11 @@ export async function readBreadcrumbDirectory(
         }
     }
     return breadcrumbsAttachment(
-        { sdkVersion: session.sdkVersion, sessionStartMs: session.sessionStartMs },
+        {
+            sdkVersion: session.sdkVersion,
+            sessionStartMs: session.sessionStartMs,
+            runId: session.runId,
+        },
         capAndOrder(merged.values()),
     );
 }

@@ -37,6 +37,7 @@ import { createTestClient, postedExceptions } from '../helpers/client';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { BREADCRUMBS_FILE } from '../../src/main/breadcrumb-journal';
+import { readBsb } from '../helpers/bsb-read';
 import { BreadcrumbRecorder, breadcrumbsDirectoryOf } from '../../src/main/breadcrumbs';
 import { RunRegistry } from '../../src/main/runs';
 
@@ -570,11 +571,9 @@ describe('postPendingHang (next launch)', () => {
             if (!file) {
                 return null;
             }
-            return (await file.text())
-                .trim()
-                .split('\n')
-                .slice(1)
-                .map((line) => (JSON.parse(line) as { message: string }).message);
+            return readBsb(new Uint8Array(await file.arrayBuffer()))?.entries.map(
+                (entry) => entry.message,
+            );
         };
 
         it("attaches only the saved run's entries up to the hang, never this run's", async () => {

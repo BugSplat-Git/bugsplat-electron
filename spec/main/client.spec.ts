@@ -2,6 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BREADCRUMBS_FILE } from '../../src/main/breadcrumb-journal';
+import { readBsb } from '../helpers/bsb-read';
 import { BreadcrumbRecorder } from '../../src/main/breadcrumbs';
 import { describe, expect, it, vi } from 'vitest';
 import { createTestClient, okResponse, postedExceptions } from '../helpers/client';
@@ -149,15 +150,9 @@ describe('BugSplatElectron', () => {
         client.addBreadcrumb('Opened settings', { category: 'ui', data: { tab: 'privacy' } });
         await client.post(new Error('x'));
         const file = lastBody().get(BREADCRUMBS_FILE) as Blob;
-        const [header, entry] = (await file.text())
-            .trim()
-            .split('\n')
-            .map((l) => JSON.parse(l));
-        expect(header).toMatchObject({
-            kind: 'header',
-            format: 'bugsplat-breadcrumbs',
-            version: 1,
-        });
+        const read = readBsb(new Uint8Array(await file.arrayBuffer()));
+        expect(read?.header.sdk).toBe('electron');
+        const [entry] = read!.entries;
         expect(entry).toMatchObject({
             kind: 'breadcrumb',
             category: 'ui',
@@ -165,9 +160,10 @@ describe('BugSplatElectron', () => {
             data: { tab: 'privacy' },
         });
         await client.postFeedback('Title');
-        expect(await (lastBody().get(BREADCRUMBS_FILE) as Blob).text()).toContain(
-            'Opened settings',
-        );
+        const again = lastBody().get(BREADCRUMBS_FILE) as Blob;
+        expect(
+            readBsb(new Uint8Array(await again.arrayBuffer()))?.entries.map((e) => e.message),
+        ).toContain('Opened settings');
         await client.report({
             kind: 'crash',
             origin: 'main.unresponsive',

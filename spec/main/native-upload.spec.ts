@@ -31,6 +31,10 @@ import {
     usesSdkNativeUpload,
 } from '../../src/main/options';
 import { BREADCRUMBS_FILE, JOURNAL_FILES } from '../../src/main/breadcrumb-journal';
+import { readBsb } from '../helpers/bsb-read';
+
+const messagesOf = (latin1: string) =>
+    readBsb(Buffer.from(latin1, 'latin1'))?.entries.map((entry) => entry.message);
 import { RUN_CRASH_KEY } from '../../src/main/native';
 import { REPLAY_FILE, ReplayRing } from '../../src/main/replay-ring';
 import { buildMinidump } from '../helpers/minidump';
@@ -367,8 +371,7 @@ describe('NativeUploader', () => {
         test.addDump(1, 60_000);
         writeJournal(test.journalDirectory(test.earlier), NOW - 3_600_000);
         await test.uploader().uploadEarlierDumps();
-        const lines = test.posted[0].files[BREADCRUMBS_FILE].trim().split('\n');
-        expect(lines.map((line) => JSON.parse(line).message)).toEqual([undefined, 'step 1']);
+        expect(messagesOf(test.posted[0].files[BREADCRUMBS_FILE])).toEqual(['step 1']);
     });
 
     it.each([
@@ -395,12 +398,7 @@ describe('NativeUploader', () => {
         test.addDump(1, 3_600_000, 'completed', { process_type: 'browser' });
         writeJournal(test.journalDirectory(test.earlier), NOW - 7_200_000);
         await test.uploader().uploadEarlierDumps();
-        const lines = test.posted[0].files[BREADCRUMBS_FILE].trim().split('\n');
-        expect(lines.map((line) => JSON.parse(line).message)).toEqual([
-            undefined,
-            'step 1',
-            'step 2',
-        ]);
+        expect(messagesOf(test.posted[0].files[BREADCRUMBS_FILE])).toEqual(['step 1', 'step 2']);
     });
 
     it("sends a dump with its run's breadcrumbs after that run set the clock back", async () => {
@@ -410,8 +408,7 @@ describe('NativeUploader', () => {
         test.addDump(1, 60_000 - rollback);
         writeJournal(test.journalDirectory(test.earlier), NOW - 900_000, rollback);
         await test.uploader().uploadEarlierDumps();
-        const lines = test.posted[0].files[BREADCRUMBS_FILE].trim().split('\n');
-        expect(lines.map((line) => JSON.parse(line).message)).toEqual([undefined, 'step 1']);
+        expect(messagesOf(test.posted[0].files[BREADCRUMBS_FILE])).toEqual(['step 1']);
     });
 
     it('takes the recording and breadcrumbs of the run that wrote the dump, never another run', async () => {

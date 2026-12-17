@@ -57,7 +57,7 @@ function usable(win: CaptureWindow | null | undefined): win is CaptureWindow {
 /**
  * Owns the recording: a screenshot of the focused window (or the window focused last, while the
  * app is in the background) every `intervalMs`, scaled and saved as JPEG into a BSR1 ring. The
- * ring is also kept in `bugsplat-replay.bsr` in the run's directory, updated with every frame,
+ * ring is also kept in `replay.bsr` in the run's directory, updated with every frame,
  * so it is on disk when the main process crashes. Hidden and minimized windows are skipped, and
  * so is a screenshot identical to the previous one.
  */

@@ -19,8 +19,8 @@ export const BREADCRUMB_LIMITS = {
     breadcrumbs: 128,
     logLines: 256,
     categoryBytes: 64,
-    /** Category, message and data together, as in a 512-byte slot of the binary format. */
-    entryBytes: 472,
+    /** Category, message and data together: a 2,048-byte slot less its 40-byte entry header. */
+    entryBytes: 2008,
 } as const;
 
 /** A breadcrumb or log line after the SDK has validated and fitted it. */

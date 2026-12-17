@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getClient, init, registerInitStep, resetForTests } from '../../src/main/init';
 import { addBreadcrumb } from '../../src/main/breadcrumbs';
+import { BREADCRUMBS_FILE } from '../../src/main/breadcrumb-ring';
+import { readBsb } from '../helpers/bsb-read';
 import type { Logger } from '../../src/shared/logger';
 
 const quiet = { captureUncaughtExceptions: false, captureUnhandledRejections: false };
@@ -161,13 +163,9 @@ describe('init', () => {
             await client.post(new Error('x'));
             const body = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1]
                 .body as FormData;
-            const text = await (body.get('bugsplat-breadcrumbs.ndjson') as Blob).text();
+            const file = body.get(BREADCRUMBS_FILE) as Blob;
             expect(
-                text
-                    .trim()
-                    .split('\n')
-                    .slice(1)
-                    .map((line) => JSON.parse(line).message),
+                readBsb(new Uint8Array(await file.arrayBuffer()))?.entries.map((e) => e.message),
             ).toEqual(['Starting up', 'Signed in']);
         });
 
@@ -186,7 +184,7 @@ describe('init', () => {
             await client.post(new Error('x'));
             const body = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1]
                 .body as FormData;
-            expect(body.get('bugsplat-breadcrumbs.ndjson')).toBeNull();
+            expect(body.get(BREADCRUMBS_FILE)).toBeNull();
         });
 
         it('keeps nothing when turned off', async () => {

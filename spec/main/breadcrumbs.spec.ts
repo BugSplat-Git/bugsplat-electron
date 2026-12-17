@@ -11,24 +11,16 @@ import { BreadcrumbRecorder } from '../../src/main/breadcrumbs';
 import { sessionNowMs, sessionStartMs } from '../../src/main/clock';
 import { resolveBreadcrumbs, type ResolvedBreadcrumbOptions } from '../../src/main/options';
 import type { BugSplatAttachment } from 'bugsplat';
+import { readBsb } from '../helpers/bsb-read';
 
 const logger = () => ({ log: vi.fn(), warn: vi.fn(), error: vi.fn() });
 
-/** Reads the file a report carries the way the contract's reader does. */
 function read(attachments: BugSplatAttachment[]) {
     expect(attachments.map((a) => a.filename)).toEqual([BREADCRUMBS_FILE]);
-    const lines = new TextDecoder()
-        .decode(attachments[0].data as Uint8Array)
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
-    expect(lines[0]).toMatchObject({
-        kind: 'header',
-        format: 'bugsplat-breadcrumbs',
-        version: 1,
-        sdk: 'electron',
-    });
-    return { header: lines[0], entries: lines.slice(1) };
+    const file = readBsb(attachments[0].data as Uint8Array);
+    expect(file?.header.sdk).toBe('electron');
+    expect(file?.invalidSlots).toBe(0);
+    return file!;
 }
 
 function recorder(
@@ -80,7 +72,7 @@ describe('BreadcrumbRecorder', () => {
         expect(breadcrumbs).toHaveLength(128);
         expect(breadcrumbs[0].message).toBe('step 72');
         expect(logs).toHaveLength(256);
-        expect(logs.at(-1).message).toBe('line 999');
+        expect(logs.at(-1)?.message).toBe('line 999');
     });
 
     it('folds repeats of the latest entry into one with a count and the last time', () => {
@@ -252,7 +244,7 @@ describe('BreadcrumbRecorder', () => {
         expect(Math.max(...lines)).toBeLessThan(1600);
         const { entries } = read(await readBreadcrumbDirectory(directory));
         expect(entries).toHaveLength(128);
-        expect(entries.at(-1).message).toBe('burst 4999');
+        expect(entries.at(-1)?.message).toBe('burst 4999');
     });
 
     it('keeps the earliest and latest time of a repeat that arrives out of order', () => {
@@ -303,7 +295,7 @@ describe('BreadcrumbRecorder', () => {
         expect(lines(JOURNAL_FILES[0]) + lines(JOURNAL_FILES[1])).toBeLessThan(2 * 1600);
         const { entries } = read(await readBreadcrumbDirectory(directory));
         expect(entries).toHaveLength(128);
-        expect(entries.at(-1).message).toBe('step 1999');
+        expect(entries.at(-1)?.message).toBe('step 1999');
 
         // A torn last line, as after a crash mid-write, is skipped.
         writeFileSync(join(directory, JOURNAL_FILES[1]), '{"kind":"brea', { flag: 'a' });

@@ -1,5 +1,5 @@
 /**
- * The replay recording: a BSR1 ring of JPEG frames, `bugsplat-replay.bsr`, the format the
+ * The replay recording: a BSR1 ring of JPEG frames, `replay.bsr`, the format the
  * Unity, Unreal and native SDKs attach. No Electron imports: the main-process hang watchdog
  * worker bundles this file to attach the recording while main is stuck.
  *
@@ -15,7 +15,7 @@ import { closeSync, fchmodSync, openSync, promises as fs, writeSync } from 'node
 import { join } from 'node:path';
 import type { Logger } from '../shared/logger';
 
-export const REPLAY_FILE = 'bugsplat-replay.bsr';
+export const REPLAY_FILE = 'replay.bsr';
 
 export const BSR1 = {
     headerSize: 128,

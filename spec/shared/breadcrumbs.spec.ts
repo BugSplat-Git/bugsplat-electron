@@ -23,7 +23,7 @@ describe('fitBreadcrumb', () => {
     });
 
     it('cuts the category to 64 bytes and the message to what is left, on a character boundary', () => {
-        const fitted = fitBreadcrumb('é'.repeat(400), {
+        const fitted = fitBreadcrumb('é'.repeat(1600), {
             category: 'c'.repeat(100),
             data: { a: 1 },
         });
@@ -34,7 +34,7 @@ describe('fitBreadcrumb', () => {
     });
 
     it('drops data that does not fit whole, and says so', () => {
-        const fitted = fitBreadcrumb('short', { data: { blob: 'x'.repeat(500) } });
+        const fitted = fitBreadcrumb('short', { data: { blob: 'x'.repeat(2100) } });
         expect(fitted).toEqual({
             level: 'info',
             category: 'default',

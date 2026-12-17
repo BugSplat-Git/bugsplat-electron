@@ -10,7 +10,9 @@ import {
     type LaunchOptions,
     type RunningApp,
 } from './launch';
+import { BREADCRUMBS_FILE } from '../src/main/breadcrumb-ring';
 import { REPLAY_FILE, readRing } from '../src/main/replay-ring';
+import { readBsb } from '../spec/helpers/bsb-read';
 import { startCaptureServer, type CaptureServer, type CapturedRequest } from './servers';
 
 const attrs = (request: CapturedRequest): Record<string, string> =>
@@ -427,9 +429,9 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         launch('renderer-throw');
         const report = await js.waitFor(isCrash);
         const ring = expectRecordingAttached(report);
-        expect(
-            Object.keys(report.files).filter((name) => name.startsWith('bugsplat-replay')),
-        ).toEqual([REPLAY_FILE]);
+        expect(Object.keys(report.files).filter((name) => name.startsWith('replay'))).toEqual([
+            REPLAY_FILE,
+        ]);
         expect(ring.frames.at(-1)!.timeMs).toBeLessThanOrEqual(report.receivedAt);
     });
 
@@ -581,29 +583,15 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expect(report.files[REPLAY_FILE]?.data?.equals(hungRecording)).toBe(true);
     }, 90_000);
 
-    interface CapturedBreadcrumb {
-        kind: string;
-        timeMs: number;
-        lastTimeMs: number;
-        level: string;
-        category: string;
-        message: string;
-        data?: Record<string, unknown>;
-    }
-    const BREADCRUMBS = 'bugsplat-breadcrumbs.ndjson';
     const breadcrumbsOf = (report: CapturedRequest) => {
-        const text = report.files[BREADCRUMBS]?.text;
-        expect(text, `no ${BREADCRUMBS}: ${Object.keys(report.files).join(', ')}`).toBeDefined();
-        const [header, ...entries] = text!
-            .trim()
-            .split('\n')
-            .map((line) => JSON.parse(line) as CapturedBreadcrumb & Record<string, unknown>);
-        expect(header).toMatchObject({
-            kind: 'header',
-            format: 'bugsplat-breadcrumbs',
-            version: 1,
-            sdk: 'electron',
-        });
+        const data = report.files[BREADCRUMBS_FILE]?.data;
+        expect(
+            data,
+            `no ${BREADCRUMBS_FILE}: ${Object.keys(report.files).join(', ')}`,
+        ).toBeDefined();
+        const read = readBsb(data!);
+        expect(read?.header.sdk).toBe('electron');
+        const { header, entries } = read!;
         return { header, entries, messages: entries.map((entry) => entry.message) };
     };
     const recordingTimes = (running: RunningApp): number[] =>
@@ -644,7 +632,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         const ring = expectRecordingAttached(report);
         expect(ring.sessionStartMs).toBe(header.sessionStartMs);
         for (const entry of entries) {
-            expect(entry.timeMs).toBeGreaterThanOrEqual(header.sessionStartMs as number);
+            expect(entry.timeMs).toBeGreaterThanOrEqual(header.sessionStartMs);
         }
     });
 

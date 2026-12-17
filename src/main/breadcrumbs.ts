@@ -46,6 +46,7 @@ export class BreadcrumbRecorder {
     private adding = false;
     private logger: Logger | null = null;
     private sdkVersion = '';
+    private runId: string | undefined;
     /** @internal Stops the automatic sources. */
     stopSources: (() => void) | null = null;
 
@@ -55,7 +56,7 @@ export class BreadcrumbRecorder {
     ) {}
 
     get session(): BreadcrumbSession {
-        return { sdkVersion: this.sdkVersion, sessionStartMs: sessionStartMs() };
+        return { sdkVersion: this.sdkVersion, sessionStartMs: sessionStartMs(), runId: this.runId };
     }
 
     get directory(): string | undefined {
@@ -96,9 +97,12 @@ export class BreadcrumbRecorder {
             logger: Logger;
             /** This run's journal directory; without one, breadcrumbs are kept in memory only. */
             directory?: string;
+            /** The run the journal directory belongs to, written as the file's session id. */
+            runId?: string;
         },
     ): void {
         this.sdkVersion = context.sdkVersion;
+        this.runId = context.runId;
         this.logger = context.logger;
         if (!options) {
             this.disabled = true;
@@ -145,7 +149,7 @@ export class BreadcrumbRecorder {
     }
 
     /**
-     * `bugsplat-breadcrumbs.ndjson`, or nothing when there are no entries. With `untilWallMs`
+     * `breadcrumbs.bsb`, or nothing when there are no entries. With `untilWallMs`
      * (Unix ms, such as a dump's time), only entries that started by then, and a repeat folded
      * past it counted once at its first occurrence.
      */

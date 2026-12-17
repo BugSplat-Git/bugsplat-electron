@@ -321,7 +321,7 @@ describe('ReplayController', () => {
             { width: 640, height: 320, timeMs: 1_796_650_001_000 },
         ]);
         const [attachment] = await replay.attachments();
-        expect(attachment.filename).toBe('bugsplat-replay.bsr');
+        expect(attachment.filename).toBe('replay.bsr');
     });
 
     it('re-encodes a frame that does not fit at lower quality', async () => {
@@ -512,7 +512,7 @@ describe('reports', () => {
         return { ...test, ctl };
     };
     const replayFields = (body: FormData) =>
-        [...body.keys()].filter((key) => key.startsWith('bugsplat-replay'));
+        [...body.keys()].filter((key) => key.startsWith('replay'));
 
     it('attaches the recording to crash reports but not to feedback', async () => {
         const { client, lastBody } = await recorded();
@@ -529,7 +529,7 @@ describe('reports', () => {
                 options: {
                     ...report.options,
                     attachments: report.options.attachments?.filter(
-                        (a) => !a.filename.startsWith('bugsplat-replay'),
+                        (a) => !a.filename.startsWith('replay'),
                     ),
                 },
             }),
@@ -640,7 +640,7 @@ describe("a hang report posted at the next launch carries the hung run's recordi
         test.client.runs = runs;
         expect(await postPendingHang(test.client, pendingPath, postedFrom, test.logger)).toBe(1);
         next.replay.close();
-        return [...test.lastBody().keys()].filter((key) => key.startsWith('bugsplat-replay'));
+        return [...test.lastBody().keys()].filter((key) => key.startsWith('replay'));
     }
 
     it("attaches the recording in the hung run's directory", async () => {

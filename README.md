@@ -236,9 +236,9 @@ The watchdog's code ships inside the main bundle, so it works from `app.asar` an
 
 > **Replay records everything on screen.** It takes screenshots of your app's window, so it captures any text people type, including passwords, and anything else the window shows. Replay is off by default. Call `pauseReplay()` before a screen shows passwords, payment or account details, and `resumeReplay()` after it closes, or leave replay off.
 
-Replay is experimental: its options and the `bugsplat-replay.bsr` format may change in a minor release.
+Replay is experimental: its options and the `replay.bsr` format may change in a minor release.
 
-`replay: true` takes a screenshot of the focused window once a second and keeps the last 20. The screenshots are attached to the crash, error and hang reports the SDK sends, as one file, `bugsplat-replay.bsr`. This is the same format the BugSplat Unity, Unreal and native SDKs use, and BugSplat shows it on the crash's page. Nothing is uploaded unless a report is sent, and feedback reports never carry screenshots.
+`replay: true` takes a screenshot of the focused window once a second and keeps the last 20. The screenshots are attached to the crash, error and hang reports the SDK sends, as one file, `replay.bsr`. This is the same format the BugSplat Unity, Unreal and native SDKs use, and BugSplat shows it on the crash's page. Nothing is uploaded unless a report is sent, and feedback reports never carry screenshots.
 
 > [!IMPORTANT]
 > **With replay on, a main-process native crash is reported at the next launch, not when it happens**, as it is with breadcrumbs. See [Native crashes](#native-crashes-with-replay).
@@ -269,7 +269,7 @@ showSignInForm();
 await bugsplat.resumeReplay();
 ```
 
-**How it works.** The main process calls `webContents.capturePage()` on the focused window, or on the window focused last while the app is in the background. It skips hidden and minimized windows, a screenshot identical to the previous one, and a window whose page is busy running JavaScript (so a hung page is still reported as unresponsive). Each screenshot is scaled, saved as JPEG and written into its slot in `<userData>/bugsplat/runs/<run id>/replay/bugsplat-replay.bsr`, so the screenshots are on disk when the main process crashes. `beforePost` receives the file as an attachment and can remove it.
+**How it works.** The main process calls `webContents.capturePage()` on the focused window, or on the window focused last while the app is in the background. It skips hidden and minimized windows, a screenshot identical to the previous one, and a window whose page is busy running JavaScript (so a hung page is still reported as unresponsive). Each screenshot is scaled, saved as JPEG and written into its slot in `<userData>/bugsplat/runs/<run id>/replay/replay.bsr`, so the screenshots are on disk when the main process crashes. `beforePost` receives the file as an attachment and can remove it.
 
 **Which reports carry it.**
 
@@ -289,9 +289,9 @@ await bugsplat.resumeReplay();
 
 ## Breadcrumbs (experimental)
 
-Breadcrumbs are short notes about what happened before a report: a window opening, a request failing, a step your app marks. The SDK keeps the last 128 breadcrumbs and, separately, the last 256 console warnings and errors, so log lines never push breadcrumbs out. Every crash, error, hang and feedback report the SDK sends carries them as `bugsplat-breadcrumbs.ndjson`. Breadcrumbs are off by default; `breadcrumbs: true` turns them on. They work with or without replay. When both are on, breadcrumbs and screenshots share one clock, so they line up in time.
+Breadcrumbs are short notes about what happened before a report: a window opening, a request failing, a step your app marks. The SDK keeps the last 128 breadcrumbs and, separately, the last 256 console warnings and errors, so log lines never push breadcrumbs out. Every crash, error, hang and feedback report the SDK sends carries them as one file, `breadcrumbs.bsb`, the same format the BugSplat Unity, Unreal and native SDKs use. Breadcrumbs are off by default; `breadcrumbs: true` turns them on. They work with or without replay. When both are on, breadcrumbs and screenshots share one clock, so they line up in time.
 
-Breadcrumbs are experimental: their options and the `bugsplat-breadcrumbs.ndjson` format may change in a minor release.
+Breadcrumbs are experimental: their options and the `breadcrumbs.bsb` format may change in a minor release.
 
 **Log lines can contain personal data.** They are your app's console warnings and errors, so they carry whatever your code logs: email addresses, file paths, request details. To keep breadcrumbs without log lines, turn off just the console source:
 
@@ -316,7 +316,7 @@ import { addBreadcrumb } from '@bugsplat/electron/renderer';
 addBreadcrumb('Checkout started', { level: 'info', data: { items: 3 } });
 ```
 
-`level` is `debug`, `info` (the default), `warning`, `error` or `fatal`. `data` holds strings, numbers and booleans. An entry's category, message and data together are kept under 512 bytes: a longer message is cut and its data dropped. An entry that repeats the one before it is counted rather than added again. Renderer breadcrumbs travel through the SDK preload, from pages that pass `trustSender`; without the preload they are ignored.
+`level` is `debug`, `info` (the default), `warning`, `error` or `fatal`. `data` holds strings, numbers and booleans. An entry's category, message and data together are kept to 2,008 bytes of UTF-8 (a 2,048-byte slot less its 40-byte header), with the category cut to 64 bytes: a longer message is cut at a character boundary and marked truncated, and its data dropped. An entry that repeats the one before it is counted rather than added again. Renderer breadcrumbs travel through the SDK preload, from pages that pass `trustSender`; without the preload they are ignored.
 
 With breadcrumbs on, the SDK also adds these, each with its own switch under `automatic` (all on unless you turn one off):
 

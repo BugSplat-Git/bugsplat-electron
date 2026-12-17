@@ -121,6 +121,7 @@ export function defaultSteps(): InitStep[] {
                     directory: client.runs
                         ? breadcrumbsDirectoryOf(client.runs.directory)
                         : undefined,
+                    runId: client.runs?.runId,
                 });
                 client.breadcrumbs = recorder;
                 if (options.breadcrumbs) {
