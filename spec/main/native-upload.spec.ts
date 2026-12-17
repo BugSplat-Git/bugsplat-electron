@@ -604,6 +604,38 @@ describe('NativeUploader', () => {
         expect(await test.uploader().keepEarlierReplays()).toBe(true);
     });
 
+    it('withholds a dump whose recording could not be kept, and sends it with it later', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        test.writeRun();
+        writeFileSync(join(test.root, 'native-upload-replays.tmp'), '');
+        expect(await test.uploader().uploadEarlierDumps()).toBe(0);
+        expect(test.posted).toHaveLength(0);
+        rmSync(join(test.root, 'native-upload-replays.tmp'));
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+        expect(test.posted[0].files[REPLAY_FILE]).toBe(test.previous());
+    });
+
+    it.skipIf(process.platform === 'win32')(
+        'stops, and removes nothing, when a dump folder cannot be listed',
+        async () => {
+            const test = setup();
+            test.addDump(1, 60_000);
+            test.writeRun();
+            const folder = join(test.database, 'completed');
+            chmodSync(folder, 0);
+            try {
+                await expect(test.uploader().keepEarlierReplays()).rejects.toThrow();
+                await expect(test.uploader().uploadEarlierDumps()).rejects.toThrow();
+            } finally {
+                chmodSync(folder, 0o755);
+            }
+            expect(test.posted).toHaveLength(0);
+            expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+            expect(test.posted[0].files[REPLAY_FILE]).toBe(test.previous());
+        },
+    );
+
     it('reports a dump it could not read, so runs are not swept yet', async () => {
         const test = setup();
         const path = test.addDump(1, 60_000);
@@ -627,6 +659,8 @@ describe('NativeUploader', () => {
             rmSync(path);
             mkdirSync(path);
             expect(await test.uploader().keepEarlierReplays()).toBe(false);
+            // The dump waits for its recording instead of going without it.
+            expect(await test.uploader().uploadEarlierDumps()).toBe(0);
             rmSync(path, { recursive: true });
             test.writeRun();
             const uploader = test.uploader();
