@@ -13,7 +13,7 @@ import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { Session, type Debugger } from 'node:inspector';
 import { dirname } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
-import { readReplayDirectory } from '../replay-segments';
+import { readReplayDirectory } from '../replay-ring';
 import { mergeReportOptions } from '../report';
 import {
     HANDOFF_MS,

@@ -18,6 +18,7 @@ const loadFile = args.includes('--load-file');
 const e2e = process.env.BUGSPLAT_E2E === '1';
 // Set by the test harness so runs never take focus or switch the desktop to the app's window.
 const hidden = process.env.BUGSPLAT_HIDDEN === '1';
+const replayOn = process.env.BUGSPLAT_REPLAY !== '0';
 
 if (hidden && process.platform === 'darwin') {
     app.setActivationPolicy('accessory');
@@ -56,9 +57,9 @@ const bugsplat = init({
     experimentalNativeRendererHangs: true,
     // Experimental: report main-process hangs with main's JavaScript stack.
     experimentalMainProcessHangs: true,
-    // Attach the last 15 to 30 seconds of the focused window, recorded with rrweb. Inputs are
-    // masked by default; the identity form is masked further with maskTextClass.
-    replay: process.env.BUGSPLAT_REPLAY === '0' ? false : { maskTextClass: 'bugsplat-mask' },
+    // Attach the last 20 seconds of the focused window as screenshots, one a second. They show
+    // everything on screen, typed text included: the page pauses replay with pauseReplay().
+    replay: replayOn,
     // e2e: prove main-process hang reports go through beforePost when one is set.
     beforePost:
         process.env.BUGSPLAT_E2E_BEFORE_POST === '1'
@@ -126,6 +127,10 @@ function createWindow(): BrowserWindow {
             backgroundThrottling: !hidden,
         },
     });
+    if (hidden && replayOn) {
+        // Replay can't screenshot a hidden window: show it without taking focus.
+        window.once('ready-to-show', () => window.showInactive());
+    }
     window.webContents.setWindowOpenHandler(({ url }) => {
         void shell.openExternal(url);
         return { action: 'deny' };
@@ -164,14 +169,18 @@ app.whenReady().then(() => {
 
     if (scenarioArg) {
         mainWindow.webContents.once('did-finish-load', () => {
-            setTimeout(() => {
-                if (!isScenario(scenarioArg)) {
-                    log(`unknown scenario ${scenarioArg}`);
-                    app.exit(2);
-                    return;
-                }
-                void runScenario(scenarioArg, context()).then(log);
-            }, 500);
+            setTimeout(
+                () => {
+                    if (!isScenario(scenarioArg)) {
+                        log(`unknown scenario ${scenarioArg}`);
+                        app.exit(2);
+                        return;
+                    }
+                    void runScenario(scenarioArg, context()).then(log);
+                    // With replay on, wait for a few screenshots (one a second) to be taken first.
+                },
+                replayOn ? 2500 : 500,
+            );
         });
     }
 

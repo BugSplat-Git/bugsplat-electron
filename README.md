@@ -116,7 +116,7 @@ That's it. Throw an error in either process, or call `process.crash()`, and the 
 | `unresponsive`                    | `boolean`                    | `true`                           | Report hung renderers, with the JavaScript stack. Requires serving your UI from a custom protocol; see [Renderer hangs](#renderer-hangs).                                                         |
 | `experimentalNativeRendererHangs` | `boolean`                    | `false`                          | Experimental. End a renderer hung outside JavaScript to capture a minidump of it; see [Renderer hangs outside JavaScript](#renderer-hangs-outside-javascript).                                    |
 | `experimentalMainProcessHangs`    | `boolean`                    | `false`                          | Experimental. Report main-process hangs with main's JavaScript stack; see [Main-process hangs (experimental)](#main-process-hangs-experimental).                                                  |
-| `replay`                          | `boolean \| ReplayOptions`   | `false`                          | Opt-in. Attach the last 15 to 30 seconds of the focused window, recorded with rrweb; see [Replay](#replay).                                                                                       |
+| `replay`                          | `boolean \| ReplayOptions`   | `false`                          | Opt-in. Attach screenshots of the focused window from the last 20 seconds. They show everything on screen, typed passwords included; see [Replay](#replay).                                       |
 | `transport`                       | `'node' \| 'net' \| fetch`   | `'node'`                         | `'net'` sends JS reports through Electron's network stack from an in-memory session (system proxy, PAC and enterprise certificates; your app's cookies are never sent).                           |
 | `beforePost`                      | `(report) => report \| null` |                                  | Inspect, modify or drop (`null`) every report before it is sent.                                                                                                                                  |
 | `trustSender`                     | `(event) => boolean`         | top-level frames, no `<webview>` | Which renderer frames may read the identity, change it and post reports. Set it if your app loads third-party pages in its own windows (see [Identity and attributes](#identity-and-attributes)). |
@@ -135,8 +135,8 @@ bugsplat.setAttribute(key, value); bugsplat.setAttributes({ ... }); bugsplat.rem
 bugsplat.getIdentity();                       // current snapshot
 await bugsplat.post(error, options);          // never rejects; resolves { error, response, original }
 await bugsplat.postFeedback(title, options);  // user feedback
-bugsplat.pauseReplay();                // stop recording (replay only)
-bugsplat.resumeReplay();               // record again, starting with a full snapshot
+bugsplat.pauseReplay();                // stop taking screenshots (replay only)
+bugsplat.resumeReplay();               // take screenshots again
 bugsplat.crash();                             // process.crash(), for testing
 ```
 
@@ -229,7 +229,9 @@ The watchdog's code ships inside the main bundle, so it works from `app.asar` an
 
 ## Replay
 
-`replay: true` records the focused window's DOM with [rrweb](https://github.com/rrweb-io/rrweb) and attaches the last 15 to 30 seconds to the crash, error and hang reports the SDK sends. Nothing is uploaded unless a report is sent, and feedback reports never carry the recording. Replay is off by default.
+> **Replay records everything on screen.** It takes screenshots of your app's window, so it captures any text people type, including passwords, and anything else the window shows. Replay is off by default. Call `pauseReplay()` before a screen shows passwords, payment or account details, and `resumeReplay()` after it closes, or leave replay off.
+
+`replay: true` takes a screenshot of the focused window once a second and keeps the last 20. The screenshots are attached to the crash, error and hang reports the SDK sends, as one file, `bugsplat-replay.bsr`. This is the same format the BugSplat Unity, Unreal and native SDKs use, and BugSplat shows it on the crash's page. Nothing is uploaded unless a report is sent, and feedback reports never carry screenshots.
 
 > [!IMPORTANT]
 > **With replay on, a main-process native crash is reported at the next launch, not when it happens.** Electron's `crashReporter` can't attach files to a minidump, so the SDK uploads minidumps itself instead of Crashpad. If the app is never opened again, that crash is never reported. Renderer, GPU and utility process crashes are still sent right away. See [Native crashes](#native-crashes-with-replay).
@@ -237,51 +239,46 @@ The watchdog's code ships inside the main bundle, so it works from `app.asar` an
 ```ts
 init({
     database: process.env.BUGSPLAT_DATABASE!,
-    replay: { blockSelector: '.payment-form', maskTextClass: 'private' },
+    replay: true,
 });
 ```
 
-| Option                              | Default | Description                                                                                       |
-| ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
-| `checkoutEveryMs`                   | `15000` | How often a new segment starts with a full snapshot. Two segments are kept.                       |
-| `maxSegmentBytes`                   | 5 MB    | Size cap per segment. Past it, events are dropped until the next segment and a warning is logged. |
-| `maskAllInputs`                     | `true`  | Replace the value of every input with `*`; radio buttons and checkboxes are blocked.              |
-| `maskTextSelector`, `maskTextClass` |         | Replace the text inside matching elements with `*`.                                               |
-| `blockSelector`, `blockClass`       |         | Record matching elements as empty boxes of the same size.                                         |
-| `recordCanvas`                      | `false` | Record `<canvas>` content as images sampled twice a second. Otherwise canvases replay blank.      |
-| `inlineImages`                      | `true`  | Embed same-origin images in each full snapshot so they show in the player.                        |
-| `collectFonts`                      | `true`  | Record fonts loaded with the `FontFace` API.                                                      |
+| Option           | Default | Description                                                                                           |
+| ---------------- | ------- | ----------------------------------------------------------------------------------------------------- |
+| `intervalMs`     | `1000`  | Time between screenshots, at least 100 ms.                                                            |
+| `frameCount`     | `20`    | Screenshots kept, up to 120. The newest replaces the oldest.                                          |
+| `slotCapacityKB` | `96`    | Space for one screenshot. A larger one is saved again at lower quality, or skipped.                   |
+| `maxSize`        | `640`   | Screenshots are scaled so their longer side is at most this many pixels. Saved as JPEG at quality 60. |
 
-**What you add.** Nothing, when the SDK registers its preloads (the default). `init()` registers a second preload, `dist/replay.js`, only when `replay` is on; it works with `contextIsolation` and `sandbox`, and needs no Content Security Policy change. If you bundle the preload yourself (`preload: { register: false }`), also `import '@bugsplat/electron/replay'` from your preload.
+The screenshots take frame count times slot capacity of memory, about 1.9 MB with the defaults, and the same space on disk.
 
-**Pausing.** Call `pauseReplay()` on screens that show account, chat or payment details, from the main process or from the renderer client, and `resumeReplay()` when they close. Nothing is recorded while paused. Resuming starts a new segment with a full snapshot.
+**Pausing.** Call `pauseReplay()` from the main process or from the renderer client while a screen shows passwords, chat, account or payment details, and `resumeReplay()` when it closes. No screenshots are taken while replay is paused; the ones taken before are kept and still go with the next report.
 
-**How it works.** rrweb runs in the preload of the focused window (or the first window to load) and sends its events to the main process every 250 ms. The main process appends them to `bugsplat-replay-0.rrweb.ndjson` and `bugsplat-replay-1.rrweb.ndjson` in `<userData>/bugsplat/runs/<run id>/replay`, one event per line, so the recording survives a renderer crash. Every `checkoutEveryMs`, rrweb takes a full snapshot and the older file is restarted with it. `bugsplat-replay.json` lists the files oldest first, with the rrweb version and window size. When another window gets focus, recording moves to it and starts a new segment, so one file never mixes windows. `beforePost` receives the files as attachments and can remove them.
+```ts
+// In the renderer, around a sign-in form:
+await bugsplat.pauseReplay();
+showSignInForm();
+// ...after the form closes:
+await bugsplat.resumeReplay();
+```
+
+**How it works.** The main process calls `webContents.capturePage()` on the focused window, or on the window focused last while the app is in the background. It skips hidden and minimized windows, a screenshot identical to the previous one, and a window whose page is busy running JavaScript (so a hung page is still reported as unresponsive). Each screenshot is scaled, saved as JPEG and written into its slot in `<userData>/bugsplat/runs/<run id>/replay/bugsplat-replay.bsr`, so the screenshots are on disk when the main process crashes. `beforePost` receives the file as an attachment and can remove it.
 
 **Which reports carry it.**
 
 - JavaScript errors in main and renderers, `post()` calls, renderer hangs, main-process hangs and process-gone reports, on every platform.
-- A main-process hang posted at the next launch carries the recording of the run that hung, found by that run's id.
+- A main-process hang posted at the next launch carries the screenshots of the run that hung, found by that run's id.
 - Native crashes (minidumps) of the main, renderer, GPU and utility processes, as described below.
 
-<a id="native-crashes-with-replay"></a>**Native crashes.** Electron's `crashReporter` can't attach files to a minidump, so with replay on, the SDK sends minidumps itself. It starts `crashReporter` with `uploadToServer: false` and a crash dump folder of its own (`bugsplat-replay` inside `app.getPath('crashDumps')`), and posts each minidump with the recording to the same URL and with the same fields Crashpad would have used.
+<a id="native-crashes-with-replay"></a>**Native crashes.** Electron's `crashReporter` can't attach files to a minidump, so with replay on, the SDK sends minidumps itself. It starts `crashReporter` with `uploadToServer: false` and a crash dump folder of its own (`bugsplat-replay` inside `app.getPath('crashDumps')`), and posts each minidump with the screenshots to the same URL and with the same fields Crashpad would have used.
 
-- A renderer, GPU or utility process crash is sent as soon as its minidump is written, with the recording as it is then. The process-gone report sent for that crash, if you turned one on, carries no recording, so it isn't sent twice.
-- A main-process crash is sent at the next launch, a few seconds after the app is ready, with the crashed run's recording. **If the app is never opened again, the crash is never reported.** To have Crashpad upload main-process crashes right away, leave replay off.
-- Each minidump names the run that wrote it in the `bugsplat.run` crash key, and is sent with that run's recording. With several instances running, an instance never sends another's recording with its dumps, and leaves the minidumps of an instance that is still running to that instance. A minidump that names no run (written before this version) is sent without a recording.
+- A renderer, GPU or utility process crash is sent as soon as its minidump is written, with the screenshots taken up to then. The process-gone report sent for that crash, if you turned one on, carries no screenshots, so they aren't sent twice.
+- A main-process crash is sent at the next launch, a few seconds after the app is ready, with the crashed run's screenshots. **If the app is never opened again, the crash is never reported.** To have Crashpad upload main-process crashes right away, leave replay off.
+- Each minidump names the run that wrote it in the `bugsplat.run` crash key, and is sent with that run's screenshots. With several instances running, an instance never sends another's screenshots with its dumps, and leaves the minidumps of an instance that is still running to that instance. A minidump that names no run (written before this version) is sent without screenshots.
 - Each minidump is sent once. Failed uploads are retried twice in the same run (after 2 and 10 seconds), then at up to 5 launches. At most 5 minidumps from earlier runs are sent per launch, newest first, and minidumps older than 7 days are not sent.
 - `beforePost` doesn't see native crashes, as without replay. `native.uploadToServer: false` still means nothing is uploaded.
 
 **Several instances.** Copies of the app running at the same time with the same userData folder are supported; you don't need `app.requestSingleInstanceLock()`. Each run writes to its own directory, `<userData>/bugsplat/runs/<run id>`, and holds a lock on a file in it while it runs (an exclusively opened file on Windows and macOS; the process id and start time on Linux). A run that quits removes its directory. One that crashed or was killed keeps it for the reports it left; at each launch the SDK removes the directories of runs that are over, beyond the newest 5 and any last written more than 7 days ago. It never touches the directory of a run that is still going.
-
-**What looks different in the replay.** The player loads nothing from the network or from your app, so images and styles show only if the recording contains them. Stylesheets and same-origin images (including `file://` and custom protocols such as `app://`) are embedded at every full snapshot; images embedded this way add their size to each segment (about 700 KB per segment for 1 MB of PNGs in our measurements, well under the 5 MB cap). The rest differs:
-
-- Cross-origin images, video, iframes from other origins and anything referenced by CSS `url()` or `@import` (background images, web fonts declared with `@font-face`) don't load. Text uses fallback fonts.
-- `<canvas>` and WebGL content is blank unless `recordCanvas` is on.
-- Input values are `*` (`maskAllInputs`), and masked or blocked elements appear as configured.
-- Nothing is recorded while paused, and the replay jumps to the snapshot taken on resume.
-
-**Limits.** rrweb runs in the preload's isolated world. It sees the DOM, mutations, scrolling, mouse and input events, but not CSS rules a page adds with `CSSStyleSheet.insertRule()` after a segment's full snapshot (those appear at the next snapshot), nor fonts a page script loads with `FontFace`. `<webview>` guests and pages that fail `trustSender` are never recorded.
 
 ## Identity and attributes
 

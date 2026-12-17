@@ -2,21 +2,14 @@ import { defineConfig, type Options } from 'tsup';
 
 type Plugin = NonNullable<Options['esbuildPlugins']>[number];
 import { readFileSync } from 'node:fs';
-import { rrwebCanvasWorkers } from './tsup.rrweb';
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as {
     version: string;
 };
-const rrweb = JSON.parse(
-    readFileSync(new URL('./node_modules/rrweb/package.json', import.meta.url), 'utf8'),
-) as { version: string };
 
 // Note: no per-config `clean` — the four configs build in parallel and a late clean could delete
 // another config's output. `npm run build` removes dist/ once up front instead.
-const define = {
-    __SDK_VERSION__: JSON.stringify(pkg.version),
-    __RRWEB_VERSION__: JSON.stringify(rrweb.version),
-};
+const define = { __SDK_VERSION__: JSON.stringify(pkg.version) };
 
 const WATCHDOG_MODULE = 'virtual:main-watchdog-worker';
 
@@ -103,23 +96,6 @@ export default defineConfig([
         dts: true,
         sourcemap: true,
         external: ['electron'],
-        define,
-    },
-    {
-        entry: { replay: 'src/replay/index.ts' },
-        format: ['cjs'],
-        platform: 'node',
-        target: 'node22',
-        tsconfig: 'tsconfig.preload.json',
-        dts: true,
-        sourcemap: true,
-        minify: true,
-        external: ['electron'],
-        noExternal: ['rrweb'],
-        esbuildPlugins: [rrwebCanvasWorkers],
-        banner: {
-            js: `/*! Includes rrweb ${rrweb.version} (https://github.com/rrweb-io/rrweb), MIT License, Copyright (c) 2018 Contributors (https://github.com/rrweb-io/rrweb/graphs/contributors) */`,
-        },
         define,
     },
 ]);

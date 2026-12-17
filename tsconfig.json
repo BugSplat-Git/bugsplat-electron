@@ -19,7 +19,6 @@
         "e2e",
         "__mocks__",
         "tsup.config.ts",
-        "tsup.rrweb.ts",
         "vitest.config.mts",
         "vitest.dist.config.mts",
         "vitest.e2e.config.mts",
