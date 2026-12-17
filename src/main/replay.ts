@@ -45,9 +45,9 @@ export function replayDirectoryOf(runDirectory: string): string {
     return join(runDirectory, 'replay');
 }
 
-function usable(window: CaptureWindow | null | undefined): window is CaptureWindow {
+function usable(win: CaptureWindow | null | undefined): win is CaptureWindow {
     try {
-        return !!window && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
+        return !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized();
     } catch {
         return false;
     }
@@ -115,8 +115,8 @@ export class ReplayController {
     }
 
     install(): () => void {
-        const onFocus = (_event: unknown, window: CaptureWindow): void => {
-            this.lastFocused = window;
+        const onFocus = (_event: unknown, win: CaptureWindow): void => {
+            this.lastFocused = win;
         };
         this.deps.app.on('browser-window-focus', onFocus as never);
         this.start();
@@ -167,18 +167,18 @@ export class ReplayController {
         if (this.paused || this.capturing) {
             return;
         }
-        const window = this.target();
-        if (!window) {
+        const win = this.target();
+        if (!win) {
             return;
         }
         this.capturing = true;
         try {
-            if (!(await this.responsive(window))) {
+            if (!(await this.responsive(win))) {
                 return;
             }
             // Stamped before the page is read back and encoded, as the other SDKs do.
             const time = this.deps.now();
-            const image = await window.webContents.capturePage();
+            const image = await win.webContents.capturePage();
             if (this.paused || image.isEmpty()) {
                 return;
             }
@@ -200,8 +200,8 @@ export class ReplayController {
      * renderer can keep Chromium from ever finding it unresponsive, which would hide the hang
      * from BugSplat, so none is taken until it answers again.
      */
-    private async responsive(window: CaptureWindow): Promise<boolean> {
-        const contents = window.webContents;
+    private async responsive(win: CaptureWindow): Promise<boolean> {
+        const contents = win.webContents;
         if (this.busy.has(contents)) {
             return false;
         }
