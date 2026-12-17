@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -126,6 +126,42 @@ describe('BSR1 ring', () => {
         ring.add(jpeg('b'), 1, 1, 2);
         expect(readRing(ring.blob.subarray(0, 4096 + 4096 + 50))!.frames).toHaveLength(1);
     });
+
+    // Copied from bugsplat-native's tests/data/bsr1, which its gen_ring_golden.c generates.
+    const vectors = join(__dirname, '../fixtures/bsr1');
+    it.each(readdirSync(vectors).filter((name) => name.endsWith('.bsr')))(
+        'reads %s as the native SDK expects',
+        (name) => {
+            const expected = JSON.parse(
+                readFileSync(join(vectors, name.replace(/\.bsr$/, '.expected.json')), 'utf8'),
+            );
+            const ring = readRing(readFileSync(join(vectors, name)));
+            expect(ring !== null).toBe(expected.valid);
+            if (!ring) {
+                return;
+            }
+            expect(ring).toMatchObject({
+                slotCount: expected.header.slotCount,
+                slotCapacity: expected.header.slotCapacity,
+                intervalMs: expected.header.intervalMs,
+                maxWidth: expected.header.maxWidth,
+                maxHeight: expected.header.maxHeight,
+                sdk: expected.header.sdk,
+                sdkVersion: expected.header.sdkVersion,
+                sessionStartMs: expected.header.sessionStartMicros / 1000,
+            });
+            expect(
+                ring.frames.map(({ seq, slot, length, width, height, timeMs }) => ({
+                    seq,
+                    slot,
+                    length,
+                    width,
+                    height,
+                    captureTimeMicros: Math.round(timeMs * 1000),
+                })),
+            ).toEqual(expected.frames);
+        },
+    );
 
     it('keeps the file in step with memory, and marks only copies from memory', () => {
         const directory = tempDir();
