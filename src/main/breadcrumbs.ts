@@ -159,6 +159,11 @@ export class BreadcrumbRecorder {
         return this.journal?.flush() ?? Promise.resolve();
     }
 
+    /** Stop writing to disk, as the run removes its directory. Entries stay in memory. */
+    closeJournal(): void {
+        this.journal?.close();
+    }
+
     private filter(
         entry: ReturnType<typeof fitBreadcrumb>,
         timeMs: number | undefined,
