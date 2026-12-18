@@ -61,21 +61,6 @@ describe('buildCrashReporterOptions', () => {
         });
     });
 
-    it("marks the main process's dumps when the SDK uploads them", () => {
-        const options = buildCrashReporterOptions(
-            {
-                ...context,
-                runId: '3f0e2f0c-9d0a-4b6e-8a53-0d7c1a2b3c4d',
-                native: nativeOptions({ extra: { channel: 'beta', 'bugsplat.main': 'no' } }),
-            },
-            logger(),
-        );
-        // `extra` reaches the main process's dumps only; `globalExtra` every process's.
-        expect(options.extra).toEqual({ channel: 'beta', 'bugsplat.main': '1' });
-        expect(options.globalExtra).not.toHaveProperty('bugsplat.main');
-        expect(options.globalExtra?.['bugsplat.run']).toBe('3f0e2f0c-9d0a-4b6e-8a53-0d7c1a2b3c4d');
-    });
-
     it('honours overrides', () => {
         const options = buildCrashReporterOptions(
             {
@@ -203,6 +188,22 @@ describe('NativeExtrasSync', () => {
         sync.apply({ ...emptyIdentity(), email: 'x@y.z', attributes: {} });
         expect(reporter.addExtraParameter).toHaveBeenCalledWith('email', 'x@y.z');
         expect(reporter.removeExtraParameter).toHaveBeenCalledWith('plan');
+    });
+
+    it("keeps the SDK's own keys set, and re-issues them with the identity", () => {
+        const reporter = { addExtraParameter: vi.fn(), removeExtraParameter: vi.fn() };
+        const sync = new NativeExtrasSync(reporter, logger(), { 'bugsplat.main': '1' });
+        sync.apply({ ...emptyIdentity(), email: 'a@b.c' });
+        expect(reporter.addExtraParameter).toHaveBeenCalledWith('bugsplat.main', '1');
+        reporter.addExtraParameter.mockClear();
+
+        // An identity without the email removes that key, never the SDK's.
+        sync.apply(emptyIdentity());
+        expect(reporter.removeExtraParameter.mock.calls).toEqual([['email']]);
+        expect(reporter.addExtraParameter).not.toHaveBeenCalled();
+
+        sync.reapply(emptyIdentity());
+        expect(reporter.addExtraParameter.mock.calls).toEqual([['bugsplat.main', '1']]);
     });
 
     it('survives reporter errors', () => {

@@ -1165,10 +1165,24 @@ export class NativeUploader {
                 await fs.rm(path, { recursive: true, force: true }).catch(() => undefined);
             }
         }
+        // Between this instance's own keeps, so none of them is under way.
+        await this.preparing(() => this.dropLeftovers());
+    }
+
+    /**
+     * Remove what was kept for dumps that are gone or have their final state. The dumps are
+     * listed after what was kept: a dump is in the database before anything is kept for it, so
+     * one that this or another instance writes meanwhile is never taken for gone.
+     */
+    private async dropLeftovers(): Promise<void> {
         const kept = new Set([
             ...(await fs.readdir(this.replayRoot).catch(() => [] as string[])),
             ...(await fs.readdir(this.cutoffRoot).catch(() => [] as string[])),
         ]);
+        if (!kept.size) {
+            return;
+        }
+        const present = new Set((await listDumps(this.deps.databasePath)).map((dump) => dump.id));
         for (const id of kept) {
             const report = this.state.reports[id];
             if (

@@ -18,7 +18,8 @@ export const RUN_CRASH_KEY = 'bugsplat.run';
 
 /**
  * Set in the main process's dumps only, so the SDK can tell them where Electron names no
- * process type (its Linux builds before 42).
+ * process type (its Linux builds before 42). Set with `addExtraParameter()`, which is for the
+ * calling process alone, and re-issued with the identity: those builds drop keys set at start.
  */
 export const MAIN_CRASH_KEY = 'bugsplat.main';
 
@@ -83,11 +84,7 @@ export function buildCrashReporterOptions(
         ignoreSystemCrashHandler: native.ignoreSystemCrashHandler,
         rateLimit: native.rateLimit,
         compress: native.compress,
-        extra: {
-            ...sanitizeUserExtras(native.extra, 'extra', logger),
-            // `extra` reaches the main process's dumps and no other's.
-            ...(context.runId ? { [MAIN_CRASH_KEY]: '1' } : {}),
-        },
+        extra: sanitizeUserExtras(native.extra, 'extra', logger),
         globalExtra: {
             ...sanitizeUserExtras(native.globalExtra, 'globalExtra', logger),
             product: context.application,
@@ -121,7 +118,8 @@ export function startNative(
 
 /**
  * Keeps this process's crash keys (`crashReporter.addExtraParameter`) equal to the identity
- * snapshot by applying diffs, so keys that disappear are removed too.
+ * snapshot by applying diffs, so keys that disappear are removed too. `fixed` keys are the
+ * SDK's own for this process: always set, whatever the identity holds.
  */
 export class NativeExtrasSync {
     private applied: Record<string, string> = {};
@@ -132,6 +130,7 @@ export class NativeExtrasSync {
             'addExtraParameter' | 'removeExtraParameter'
         >,
         private readonly logger: Logger,
+        private readonly fixed: Record<string, string> = {},
     ) {}
 
     /** Re-issue every crash key (some Electron builds drop keys set before the app is ready). */
@@ -141,7 +140,7 @@ export class NativeExtrasSync {
     }
 
     apply(snapshot: IdentitySnapshot): void {
-        const next = toNativeExtras(snapshot);
+        const next = { ...toNativeExtras(snapshot), ...this.fixed };
         const { set, remove } = diffExtras(this.applied, next);
         for (const key of remove) {
             try {

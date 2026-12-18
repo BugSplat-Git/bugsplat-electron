@@ -997,6 +997,33 @@ describe('NativeUploader', () => {
         expect(test.posted).toHaveLength(2);
     });
 
+    it('keeps the files of a dump that is written while it clears out leftovers', async () => {
+        const test = setup();
+        const kept = join(test.root, 'native-upload-replays');
+        // Files left for a dump that is gone.
+        mkdirSync(join(kept, uuid(9)), { recursive: true });
+        const readdir = fsPromises.readdir.bind(fsPromises) as (path: string) => Promise<string[]>;
+        let written = false;
+        const spy = vi.spyOn(fsPromises, 'readdir').mockImplementation((async (path: string) => {
+            if (path === kept && !written) {
+                written = true;
+                // Another instance's dump, and the files kept for it, arrive just before the
+                // kept files are listed.
+                test.addDump(2, 0);
+                mkdirSync(join(kept, uuid(2)));
+                writeFileSync(join(kept, uuid(2), 'files.json'), '[]');
+            }
+            return readdir(path);
+        }) as never);
+        try {
+            await test.uploader().uploadEarlierDumps();
+        } finally {
+            spy.mockRestore();
+        }
+        expect(written).toBe(true);
+        expect(readdirSync(kept)).toEqual([uuid(2)]);
+    });
+
     it('sends nothing while it cannot read which dumps were sent, and keeps that record', async () => {
         const test = setup();
         test.addDump(1, 60_000);

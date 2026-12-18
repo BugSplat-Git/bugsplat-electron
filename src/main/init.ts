@@ -4,7 +4,7 @@ import { resetBreadcrumbsForTests } from './breadcrumbs';
 import { detectCapabilities } from './capabilities';
 import { BugSplatElectron } from './client';
 import { IdentityStore } from './identity-store';
-import { NativeExtrasSync, startNative } from './native';
+import { MAIN_CRASH_KEY, NativeExtrasSync, startNative } from './native';
 import { currentRunId } from './runs';
 import { join } from 'node:path';
 import {
@@ -132,7 +132,12 @@ export function init(options: BugSplatElectronOptions): BugSplatElectron {
         );
         client.nativeStarted = started;
         if (started) {
-            const sync = new NativeExtrasSync(crashReporter, logger);
+            // With the SDK uploading, main's dumps say they are main's.
+            const sync = new NativeExtrasSync(
+                crashReporter,
+                logger,
+                sdkUpload ? { [MAIN_CRASH_KEY]: '1' } : {},
+            );
             sync.apply(store.get());
             store.subscribe((snapshot) => sync.apply(snapshot));
             // Re-issue the keys once the app is ready; idempotent, and it covers builds that
