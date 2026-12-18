@@ -1,10 +1,11 @@
 import { app, crashReporter } from 'electron';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getClient, init, registerInitStep, resetForTests } from '../../src/main/init';
 import { addBreadcrumb } from '../../src/main/breadcrumbs';
+import { readBreadcrumbDirectory } from '../../src/main/breadcrumb-journal';
 import { BREADCRUMBS_FILE } from '../../src/main/breadcrumb-ring';
 import { readBsb } from '../helpers/bsb-read';
 import type { Logger } from '../../src/shared/logger';
@@ -170,6 +171,44 @@ describe('init', () => {
             expect(
                 readBsb(new Uint8Array(await file.arrayBuffer()))?.entries.map((e) => e.message),
             ).toEqual(['Starting up', 'Signed in']);
+        });
+
+        it('writes nothing to the run directory it removed at a clean quit, and warns of nothing', async () => {
+            // Other tests' clients would end their runs too.
+            app.removeAllListeners('before-quit').removeAllListeners('quit');
+            const log = logger();
+            const client = init({ database: 'fred', breadcrumbs: true, main: quiet, logger: log });
+            await client.breadcrumbs?.flush();
+            const directory = client.runs?.directory as string;
+            expect(existsSync(directory)).toBe(true);
+            // "App quitting" is queued for the disk, and then the run removes its directory.
+            app.emit('before-quit');
+            app.emit('quit');
+            await new Promise((resolve) => setImmediate(resolve));
+            await client.breadcrumbs?.flush();
+            expect(
+                vi.mocked(log.warn).mock.calls.filter((call) => /breadcrumbs/.test(String(call))),
+            ).toEqual([]);
+            expect(existsSync(directory)).toBe(false);
+            // The breadcrumb is still in memory, for a report sent while the app quits.
+            expect(client.breadcrumbs?.entries().map((entry) => entry.message)).toEqual([
+                'App quitting',
+            ]);
+        });
+
+        it('goes on writing breadcrumbs to a run directory it keeps at quit', async () => {
+            app.removeAllListeners('before-quit').removeAllListeners('quit');
+            const client = init({ database: 'fred', breadcrumbs: true, main: quiet, logger: null });
+            await client.breadcrumbs?.flush();
+            // A child process's dump is still waiting for this run's files.
+            vi.spyOn(client.nativeUploader!, 'preserving', 'get').mockReturnValue(true);
+            app.emit('before-quit');
+            app.emit('quit');
+            await client.breadcrumbs?.flush();
+            const [file] = await readBreadcrumbDirectory(client.breadcrumbs?.directory as string);
+            expect(readBsb(file.data as Uint8Array)?.entries.map((entry) => entry.message)).toEqual(
+                ['App quitting'],
+            );
         });
 
         it('is off by default: addBreadcrumb() does nothing and reports carry none', async () => {

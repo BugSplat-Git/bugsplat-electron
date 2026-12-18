@@ -100,7 +100,13 @@ export function defaultSteps(): InitStep[] {
                     app.on('quit', () => {
                         // Windows can't remove a directory holding an open file.
                         client.replay?.close();
-                        runs.end(client.nativeUploader?.preserving ?? false);
+                        const keep = client.nativeUploader?.preserving ?? false;
+                        if (!keep) {
+                            // A breadcrumb added while quitting isn't written to a directory
+                            // that is gone, and doesn't bring it back.
+                            client.breadcrumbs?.closeJournal();
+                        }
+                        runs.end(keep);
                     });
                 }
                 // With the SDK sending dumps, runs that are over are removed only once their

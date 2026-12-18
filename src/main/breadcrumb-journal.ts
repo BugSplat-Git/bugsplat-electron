@@ -120,6 +120,7 @@ export class BreadcrumbJournal {
     /** Lines were dropped from the queue; a snapshot is written once it is empty. */
     private behind = false;
     private chain: Promise<void> = Promise.resolve();
+    private closed = false;
     private readonly maxLines: number;
 
     constructor(private readonly options: BreadcrumbJournalOptions) {
@@ -132,6 +133,14 @@ export class BreadcrumbJournal {
 
     start(): void {
         this.rotate();
+    }
+
+    /**
+     * Stop writing, before the run removes its directory at a clean quit: nothing is written,
+     * created or reported after this. Lines not on disk yet are dropped.
+     */
+    close(): void {
+        this.closed = true;
     }
 
     write(entry: BreadcrumbEntry): void {
@@ -236,10 +245,13 @@ export class BreadcrumbJournal {
     private enqueue(task: () => Promise<void>): void {
         this.queued += 1;
         this.chain = this.chain
-            .then(task)
-            .catch((error: unknown) =>
-                this.options.logger.warn('breadcrumbs: cannot write to disk', error),
-            )
+            .then(() => (this.closed ? undefined : task()))
+            .catch((error: unknown) => {
+                // A write under way when the journal was closed fails once the directory is gone.
+                if (!this.closed) {
+                    this.options.logger.warn('breadcrumbs: cannot write to disk', error);
+                }
+            })
             .finally(() => {
                 this.queued -= 1;
                 if (this.behind && this.queued === 0) {

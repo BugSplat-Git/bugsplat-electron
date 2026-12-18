@@ -1,4 +1,12 @@
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import {
+    existsSync,
+    mkdtempSync,
+    promises as fsPromises,
+    readFileSync,
+    readdirSync,
+    rmSync,
+    writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -258,6 +266,58 @@ describe('BreadcrumbRecorder', () => {
             2,
         ]);
         expect(read(crumbs.attachments(base + 2000)).entries).toHaveLength(1);
+    });
+
+    it('writes nothing once its journal is closed, and does not bring a removed directory back', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'bugsplat-breadcrumbs-'));
+        const start = (name: string) => {
+            const crumbs = new BreadcrumbRecorder();
+            const log = logger();
+            crumbs.configure(resolveBreadcrumbs(true) as ResolvedBreadcrumbOptions, {
+                sdkVersion: '1.2.3',
+                logger: log,
+                directory: join(root, name, 'breadcrumbs'),
+            });
+            return { crumbs, log, run: join(root, name) };
+        };
+
+        // Closed before its first file was started: that queued write does nothing.
+        const early = start('early');
+        early.crumbs.closeJournal();
+        await early.crumbs.flush();
+        expect(existsSync(early.run)).toBe(false);
+
+        // Closed with more waiting than a file holds, which a snapshot in a new file would
+        // catch up with, creating the directory.
+        const late = start('late');
+        await late.crumbs.flush();
+        for (let i = 0; i < 1100; i++) {
+            late.crumbs.add(`step ${i}`);
+        }
+        late.crumbs.closeJournal();
+        rmSync(late.run, { recursive: true });
+        late.crumbs.add('while quitting');
+        await new Promise((resolve) => setImmediate(resolve));
+        await late.crumbs.flush();
+        expect(existsSync(late.run)).toBe(false);
+        expect(late.log.warn).not.toHaveBeenCalled();
+        expect(late.crumbs.entries().at(-1)?.message).toBe('while quitting');
+
+        // Closed while a write is under way: its failure isn't reported.
+        const busy = start('busy');
+        await busy.crumbs.flush();
+        const spy = vi.spyOn(fsPromises, 'appendFile').mockImplementationOnce(async () => {
+            busy.crumbs.closeJournal();
+            throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+        });
+        try {
+            busy.crumbs.add('last');
+            await busy.crumbs.flush();
+            expect(spy).toHaveBeenCalledTimes(1);
+        } finally {
+            spy.mockRestore();
+        }
+        expect(busy.log.warn).not.toHaveBeenCalled();
     });
 
     it('keeps the journals of two concurrent instances apart', async () => {
