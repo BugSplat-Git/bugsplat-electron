@@ -88,6 +88,28 @@ describe('urlWithoutQuery', () => {
         // Paths and relative URLs are left alone.
         expect(urlWithoutQuery('/@scope/pkg?x=1')).toBe('/@scope/pkg');
     });
+
+    it("removes credentials whose password has a backslash, after a scheme of the app's own", () => {
+        // What the URL parser makes of it: only a forward slash ends the host of such a URL.
+        expect(new URL('app://alice:sec\\ret@example.com/api').password).toBe('sec%5Cret');
+        expect(urlWithoutQuery('app://alice:sec\\ret@example.com:invalid/api?token=x')).toBe(
+            'app://example.com:invalid/api',
+        );
+        expect(urlWithoutQuery('my-app+v2://alice:p@ss\\word@example.com:invalid/a\\b')).toBe(
+            'my-app+v2://example.com:invalid/a\\b',
+        );
+        // Without a scheme, as a page loaded from that scheme may write it.
+        expect(urlWithoutQuery('//alice:sec\\ret@example.com:invalid/api')).toBe(
+            '//example.com:invalid/api',
+        );
+        // No credentials: nothing is removed, backslash or not.
+        expect(urlWithoutQuery('app://example.com:invalid/a\\b@c')).toBe(
+            'app://example.com:invalid/a\\b@c',
+        );
+        expect(urlWithoutQuery('//example.com:invalid\\api/v1')).toBe(
+            '//example.com:invalid\\api/v1',
+        );
+    });
 });
 
 describe('continueClock', () => {

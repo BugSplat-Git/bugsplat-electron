@@ -117,9 +117,14 @@ export function urlWithoutQuery(url: string): string {
         const cleaned = stripped.slice(start, end);
         const base = cleaned.split(/[?#]/)[0];
         // For http(s), ws(s), ftp and file the parser takes any run of slashes or backslashes
-        // after the scheme, even one or none, as the start of the host.
+        // after the scheme, even one or none, as the start of the host, and either ends it.
+        // After any other scheme only `//` starts the host and only a forward slash ends it,
+        // so a backslash can be part of a password. A URL that starts with `//` is read one
+        // way or the other, depending on the page it is on: the host is taken to end at the
+        // forward slash, which removes the credentials under either reading.
         const [, prefix = '', authority, path] =
             /^((?:https?|wss?|ftp|file):[\\/]*)([^/\\]*)(.*)$/is.exec(base) ??
+            /^((?:[a-z][\w+.-]*:)?\/\/)([^/]*)(.*)$/is.exec(base) ??
             /^((?:[a-z][\w+.-]*:)?[\\/]{2})?([^/\\]*)(.*)$/is.exec(base)!;
         // Credentials end at the last `@` of the authority: a password may contain `@` too.
         return prefix + authority.slice(authority.lastIndexOf('@') + 1) + path;
