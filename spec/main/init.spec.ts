@@ -121,15 +121,14 @@ describe('init', () => {
             expect(client.nativeUploader).not.toBeNull();
             // Every process's dumps name the run, so each is sent with its own run's recording.
             expect(startOptions().globalExtra?.['bugsplat.run']).toBe(client.runs?.runId);
-            // Main's dumps say they are main's, in a key of this process alone.
-            expect(crashReporter.addExtraParameter).toHaveBeenCalledWith('bugsplat.main', '1');
-            expect(startOptions().globalExtra).not.toHaveProperty('bugsplat.main');
+            // And the main process, so a dump of it is known where Electron names no type.
+            expect(startOptions().globalExtra?.['bugsplat.main']).toBe(String(process.pid));
         });
 
         it('names no run in the crash keys when Crashpad uploads', () => {
             init({ database: 'fred', breadcrumbs: false, main: quiet, logger: null });
             expect(startOptions().globalExtra).not.toHaveProperty('bugsplat.run');
-            expect(crashReporter.addExtraParameter).not.toHaveBeenCalledWith('bugsplat.main', '1');
+            expect(startOptions().globalExtra).not.toHaveProperty('bugsplat.main');
         });
 
         it('uploads dumps itself with breadcrumbs alone', () => {

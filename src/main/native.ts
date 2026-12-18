@@ -17,9 +17,9 @@ export const ELECTRON_ENDPOINT_PATH = '/post/electron/v2/crash.php';
 export const RUN_CRASH_KEY = 'bugsplat.run';
 
 /**
- * Set in the main process's dumps only, so the SDK can tell them where Electron names no
- * process type (its Linux builds before 42). Set with `addExtraParameter()`, which is for the
- * calling process alone, and re-issued with the identity: those builds drop keys set at start.
+ * The main process's id, in every process's dumps: a dump of that process is the main process's.
+ * It tells the SDK so where Electron names no process type (its Linux builds before 42, which
+ * also drop the crash keys a process sets for itself at startup, so the key is a global one).
  */
 export const MAIN_CRASH_KEY = 'bugsplat.main';
 
@@ -90,7 +90,9 @@ export function buildCrashReporterOptions(
             product: context.application,
             version: context.version,
             'bugsplat.sdk': `@bugsplat/electron/${context.sdkVersion}`,
-            ...(context.runId ? { [RUN_CRASH_KEY]: context.runId } : {}),
+            ...(context.runId
+                ? { [RUN_CRASH_KEY]: context.runId, [MAIN_CRASH_KEY]: String(process.pid) }
+                : {}),
         },
     };
 }
@@ -118,8 +120,7 @@ export function startNative(
 
 /**
  * Keeps this process's crash keys (`crashReporter.addExtraParameter`) equal to the identity
- * snapshot by applying diffs, so keys that disappear are removed too. `fixed` keys are the
- * SDK's own for this process: always set, whatever the identity holds.
+ * snapshot by applying diffs, so keys that disappear are removed too.
  */
 export class NativeExtrasSync {
     private applied: Record<string, string> = {};
@@ -130,7 +131,6 @@ export class NativeExtrasSync {
             'addExtraParameter' | 'removeExtraParameter'
         >,
         private readonly logger: Logger,
-        private readonly fixed: Record<string, string> = {},
     ) {}
 
     /** Re-issue every crash key (some Electron builds drop keys set before the app is ready). */
@@ -140,7 +140,7 @@ export class NativeExtrasSync {
     }
 
     apply(snapshot: IdentitySnapshot): void {
-        const next = { ...toNativeExtras(snapshot), ...this.fixed };
+        const next = toNativeExtras(snapshot);
         const { set, remove } = diffExtras(this.applied, next);
         for (const key of remove) {
             try {

@@ -1,5 +1,8 @@
 const SIGNATURE = 0x504d444d;
 const CRASHPAD_INFO_STREAM = 0x43500001;
+const MISC_INFO_STREAM = 15;
+/** `MINIDUMP_MISC1_PROCESS_ID`: the misc info stream holds the process id. */
+const MISC_PROCESS_ID = 1;
 const STRING_ANNOTATION = 1;
 
 interface Location {
@@ -11,6 +14,8 @@ export interface MinidumpUploadInfo {
     reportId: string;
     clientId: string;
     parameters: Record<string, string>;
+    /** The id of the process the dump is of, when the dump holds it. */
+    processId?: number;
 }
 
 function uuid(view: DataView, offset: number): string {
@@ -63,10 +68,14 @@ export function readMinidumpUploadInfo(data: Uint8Array): MinidumpUploadInfo | n
         const streams = view.getUint32(8, true);
         const directory = view.getUint32(12, true);
         let info: Location | null = null;
+        let misc: Location | null = null;
         for (let i = 0; i < streams; i++) {
             const entry = directory + i * 12;
-            if (view.getUint32(entry, true) === CRASHPAD_INFO_STREAM) {
+            const type = view.getUint32(entry, true);
+            if (type === CRASHPAD_INFO_STREAM) {
                 info = location(entry + 4);
+            } else if (type === MISC_INFO_STREAM) {
+                misc = location(entry + 4);
             }
         }
         if (!info) {
@@ -114,7 +123,20 @@ export function readMinidumpUploadInfo(data: Uint8Array): MinidumpUploadInfo | n
         }
         const clientId = uuid(view, info.rva + 20);
         parameters.guid = clientId;
-        return { reportId: uuid(view, info.rva + 4), clientId, parameters };
+        // MINIDUMP_MISC_INFO: its size, its flags, then the process id.
+        const processId =
+            misc &&
+            misc.size >= 12 &&
+            misc.rva + 12 <= data.byteLength &&
+            view.getUint32(misc.rva + 4, true) & MISC_PROCESS_ID
+                ? view.getUint32(misc.rva + 8, true)
+                : undefined;
+        return {
+            reportId: uuid(view, info.rva + 4),
+            clientId,
+            parameters,
+            ...(processId === undefined ? {} : { processId }),
+        };
     } catch {
         return null;
     }

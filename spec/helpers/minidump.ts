@@ -5,6 +5,8 @@ export interface FakeMinidump {
     module?: Record<string, string>;
     lists?: string[];
     objects?: Record<string, string>;
+    /** The process the dump is of: adds a misc info stream that holds it. */
+    processId?: number;
 }
 
 /** A minimal minidump with only a Crashpad info stream, laid out as Crashpad writes it. */
@@ -84,12 +86,18 @@ export function buildMinidump(dump: FakeMinidump = {}): Uint8Array {
         u32(processSize, processRva, moduleList.length, moduleListRva),
     ]);
     const infoRva = put(info);
-    const directoryRva = put(u32(0x43500001, info.length, infoRva));
+    const streams = [u32(0x43500001, info.length, infoRva)];
+    if (dump.processId !== undefined) {
+        // MINIDUMP_MISC_INFO: its size, flags (the process id is valid), the process id.
+        const misc = u32(24, 1, dump.processId, 0, 0, 0);
+        streams.push(u32(15, misc.length, put(misc)));
+    }
+    const directoryRva = put(Buffer.concat(streams));
 
     const file = Buffer.concat(chunks);
     file.writeUInt32LE(0x504d444d, 0);
     file.writeUInt32LE(0xa793, 4);
-    file.writeUInt32LE(1, 8);
+    file.writeUInt32LE(streams.length, 8);
     file.writeUInt32LE(directoryRva, 12);
     return new Uint8Array(file);
 }

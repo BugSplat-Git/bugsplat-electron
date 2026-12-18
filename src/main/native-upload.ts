@@ -595,11 +595,15 @@ export class NativeUploader {
             runId = info?.parameters[RUN_CRASH_KEY] ?? null;
             if (info) {
                 this.runIds.set(dump.id, runId);
-                // Where Electron names no type, the SDK's own key still tells a main-process dump.
+                // Where Electron names no type, the dump is the main process's when it is of
+                // the process its run named as main in the SDK's own key.
                 const type =
                     info.parameters.process_type ??
                     info.parameters.ptype ??
-                    (info.parameters[MAIN_CRASH_KEY] === undefined ? undefined : 'browser');
+                    (info.processId !== undefined &&
+                    String(info.processId) === info.parameters[MAIN_CRASH_KEY]
+                        ? 'browser'
+                        : undefined);
                 if (type !== undefined) {
                     this.processTypes.set(dump.id, type);
                 }

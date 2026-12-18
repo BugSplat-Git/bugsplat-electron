@@ -11,6 +11,7 @@ import {
     type RunningApp,
 } from './launch';
 import { BREADCRUMBS_FILE } from '../src/main/breadcrumb-ring';
+import { readMinidumpUploadInfo } from '../src/main/minidump';
 import { REPLAY_FILE, readRing } from '../src/main/replay-ring';
 import { readBsb } from '../spec/helpers/bsb-read';
 import { startCaptureServer, type CaptureServer, type CapturedRequest } from './servers';
@@ -453,6 +454,11 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expectRecordingOnDisk(await crashMain());
     });
 
+    /** The process a posted minidump is of. */
+    const processIdOf = (crash: CapturedRequest): number | undefined =>
+        readMinidumpUploadInfo(crash.files.upload_file_minidump?.data ?? new Uint8Array())
+            ?.processId;
+
     const expectDumpWithRecording = (crash: CapturedRequest) => {
         expect(fromCrashpad(crash)).toBe(false);
         expect(crash.files.upload_file_minidump?.magic).toBe('MDMP');
@@ -468,8 +474,9 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         const crash = await crashpad.waitFor();
         expectDumpWithRecording(crash);
         expectProcessType(crash, 'renderer');
-        // The SDK's key for the main process's dumps is in no other process's.
-        expect(crash.fields).not.toHaveProperty('bugsplat.main');
+        // Every dump names the run's main process, and this dump is of another one.
+        expect(crash.fields['bugsplat.main']).toMatch(/^\d+$/);
+        expect(String(processIdOf(crash))).not.toBe(crash.fields['bugsplat.main']);
         expect(crash.fields.page).toBe('index');
         await js.expectNone();
         const state = join(running.userData, 'bugsplat', 'native-uploads.json');
@@ -493,8 +500,8 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         const crash = await crashpad.waitFor(undefined, 30_000);
         expectDumpWithRecording(crash);
         expectProcessType(crash, 'browser');
-        // Where Electron names no process type, this key tells the SDK the dump is main's.
-        expect(crash.fields['bugsplat.main']).toBe('1');
+        // Where Electron names no process type, this tells the SDK the dump is main's.
+        expect(String(processIdOf(crash))).toBe(crash.fields['bugsplat.main']);
         expect(crash.files[REPLAY_FILE]?.data?.equals(crashedRecording)).toBe(true);
     }, 90_000);
 

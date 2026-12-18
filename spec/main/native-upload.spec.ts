@@ -169,6 +169,7 @@ function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: bool
         directory = 'completed',
         extra: Record<string, string | undefined> = {},
         run: string | null = earlier,
+        processId?: number,
     ) => {
         mkdirSync(join(database, directory), { recursive: true });
         const path = join(database, directory, `${uuid(n)}.dmp`);
@@ -179,7 +180,7 @@ function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: bool
                 (pair): pair is [string, string] => pair[1] !== undefined,
             ),
         );
-        writeFileSync(path, buildMinidump({ process }));
+        writeFileSync(path, buildMinidump({ process, processId }));
         const at = (now - ageMs) / 1000;
         utimesSync(path, at, at);
         return path;
@@ -272,6 +273,11 @@ describe('readMinidumpUploadInfo', () => {
                 guid: '7fc58ce6-8b38-41f0-82b5-6459e29bb4c9',
             },
         });
+    });
+
+    it('reads the process the dump is of, when the dump holds it', () => {
+        expect(readMinidumpUploadInfo(buildMinidump({ processId: 4321 }))?.processId).toBe(4321);
+        expect(readMinidumpUploadInfo(buildMinidump())).not.toHaveProperty('processId');
     });
 
     it('keeps crash keys that share a name with an Object property', () => {
@@ -416,18 +422,20 @@ describe('NativeUploader', () => {
         expect(REPLAY_FILE in test.posted[0].files).toBe(true);
     });
 
-    it("knows a main-process dump by the SDK's key where Electron names no process type", async () => {
-        // Electron's Linux builds before 42 name no process type in a dump. The run's newest
-        // screenshot is a minute after the dump by the wall clock, which was set back.
+    it('knows a main-process dump by its process id where Electron names no process type', async () => {
+        // Electron's Linux builds before 42 name no process type in a dump. Every dump names
+        // the run's main process: this one is of that process. The run's newest screenshot is
+        // a minute after the dump by the wall clock, which was set back.
+        const keys = { process_type: undefined, [MAIN_CRASH_KEY]: '4321' };
         const test = setup();
-        test.addDump(1, 120_000, 'completed', { process_type: undefined, [MAIN_CRASH_KEY]: '1' });
+        test.addDump(1, 120_000, 'completed', keys, test.earlier, 4321);
         test.writeRun(test.earlier, NOW - 60_000);
         await test.uploader().uploadEarlierDumps();
         expect(REPLAY_FILE in test.posted[0].files).toBe(true);
 
-        // Without the key it is a child process's, and the run went on recording after it.
+        // A dump of another process is a child's, and the run went on recording after it.
         const child = setup();
-        child.addDump(1, 120_000, 'completed', { process_type: undefined });
+        child.addDump(1, 120_000, 'completed', keys, child.earlier, 4400);
         child.writeRun(child.earlier, NOW - 60_000);
         await child.uploader().uploadEarlierDumps();
         expect(Object.keys(child.posted[0].files)).toEqual(['upload_file_minidump']);
