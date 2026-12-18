@@ -16,11 +16,7 @@ import { readBsb } from '../helpers/bsb-read';
 const T0 = 1796650000000000;
 const SESSION_ID = Uint8Array.from({ length: 16 }, (_, i) => i);
 const B = BSB1.kindBreadcrumbs;
-const L = BSB1.kindLogs;
-const small: Bsb1Lane[] = [
-    { kind: B, slotCount: 4, slotSize: 128 },
-    { kind: L, slotCount: 4, slotSize: 128 },
-];
+const small: Bsb1Lane[] = [{ kind: B, slotCount: 4, slotSize: 128 }];
 
 const golden = (name: string) =>
     readFileSync(join(__dirname, '..', 'fixtures', 'bsb1', `${name}.bsb`));
@@ -50,10 +46,27 @@ function make(lanes: Bsb1Lane[], sdk: string, version: string) {
 const generators: Record<string, () => Buffer> = {
     empty: () => make(small, 'unity', '5.2.0').ring.blob,
     basic: () => {
+        const { ring, add } = make([{ kind: B, slotCount: 16, slotSize: 256 }], 'unity', '5.2.0');
+        add(0, 1000, 1, 'navigation', 'Scene loaded', '{"scene":"MainMenu"}');
+        add(0, 4200, 1, '', 'Opened inventory');
+        add(0, 5100, 2, 'log', 'Texture "sword_d" has no mipmaps');
+        add(
+            0,
+            6300,
+            2,
+            'store',
+            'Purchase failed ⚠ réseau',
+            '{"sku":"gems_100","price":4.99,"retry":true}',
+        );
+        add(0, 7400, 3, 'log', 'NullReferenceException: Object reference not set');
+        return ring.blob;
+    },
+    // Files written before the SDKs kept one lane: a second lane of kind 2.
+    'two-lanes': () => {
         const { ring, add } = make(
             [
                 { kind: B, slotCount: 8, slotSize: 256 },
-                { kind: L, slotCount: 8, slotSize: 256 },
+                { kind: 2, slotCount: 8, slotSize: 256 },
             ],
             'unity',
             '5.2.0',
@@ -75,18 +88,18 @@ const generators: Record<string, () => Buffer> = {
     wrapped: () => {
         const { ring, add } = make(small, 'unreal', '1.11.0');
         for (let i = 1; i <= 10; i++) add(0, i * 1000, 1, 'default', `Checkpoint ${i}`);
-        for (let i = 1; i <= 6; i++) add(1, i * 1500, 2, 'LogTemp', `Warning number ${i}`);
         return ring.blob;
     },
     repeat: () => {
-        const { ring, add } = make(small, 'unreal', '1.11.0');
+        const { ring, add } = make([{ kind: B, slotCount: 8, slotSize: 128 }], 'unreal', '1.11.0');
+        const shaders = '{"channel":"LogShaders"}';
         add(0, 500, 1, 'ui', 'Clicked Retry');
         add(0, 900, 1, 'ui', 'Clicked Retry');
-        add(1, 1000, 2, 'LogShaders', 'Shader not found');
-        for (let i = 1; i < 120; i++) add(1, 1000 + i * 16, 2, 'LogShaders', 'Shader not found');
-        add(1, 3000, 3, 'LogShaders', 'Shader not found');
-        add(1, 3100, 2, 'LogShaders', 'Shader not found', '', false);
-        add(1, 3200, 2, 'LogShaders', 'Shader not found', '', false);
+        add(0, 1000, 2, 'log', 'Shader not found', shaders);
+        for (let i = 1; i < 120; i++) add(0, 1000 + i * 16, 2, 'log', 'Shader not found', shaders);
+        add(0, 3000, 3, 'log', 'Shader not found', shaders);
+        add(0, 3100, 2, 'log', 'Shader not found', shaders, false);
+        add(0, 3200, 2, 'log', 'Shader not found', shaders, false);
         return ring.blob;
     },
     long: () => {
@@ -114,28 +127,20 @@ const generators: Record<string, () => Buffer> = {
             [
                 { kind: B, slotCount: 4, slotSize: 128 },
                 { kind: 99, slotCount: 4, slotSize: 128 },
-                { kind: L, slotCount: 4, slotSize: 128 },
             ],
             'native',
             '10.0.0',
         );
         add(0, 1000, 1, 'default', 'Known lane');
         add(1, 1500, 1, 'default', 'Unknown lane kind');
-        add(2, 2000, 4, 'main', 'Out of memory');
+        add(0, 2000, 4, 'main', 'Out of memory');
         return ring.blob;
     },
     'default-size': () => {
-        const { ring, add } = make(
-            [
-                { kind: B, slotCount: 128, slotSize: 512 },
-                { kind: L, slotCount: 256, slotSize: 512 },
-            ],
-            'unity',
-            '5.2.0',
-        );
+        const { ring, add } = make([{ kind: B, slotCount: 256, slotSize: 512 }], 'unity', '5.2.0');
         add(0, 250, 1, 'lifecycle', 'Focus gained');
         add(0, 1250, 1, 'navigation', 'Scene loaded', '{"scene":"Level1"}');
-        add(1, 2250, 0, 'unity', 'Debug line');
+        add(0, 2250, 0, 'log', 'Debug line');
         add(0, 19000, 3, 'error', 'Exception reported: InvalidOperationException');
         return ring.blob;
     },
@@ -146,12 +151,25 @@ describe('BreadcrumbRing', () => {
         expect(generators[name]().equals(golden(name))).toBe(true);
     });
 
-    it('uses the default geometry: 128 breadcrumbs and 256 log lines of 2,048 bytes', () => {
-        expect(DEFAULT_LANES).toEqual([
-            { kind: B, slotCount: 128, slotSize: 2048 },
-            { kind: L, slotCount: 256, slotSize: 2048 },
-        ]);
-        expect(bsb1Size(DEFAULT_LANES)).toBe(786_624);
+    it('uses the default geometry: one lane of 256 breadcrumbs of 2,048 bytes', () => {
+        expect(DEFAULT_LANES).toEqual([{ kind: B, slotCount: 256, slotSize: 2048 }]);
+        expect(bsb1Size(DEFAULT_LANES)).toBe(524_480);
+    });
+
+    it.each(Object.keys(generators))('reads %s.bsb as its expected JSON', (name) => {
+        const expected = JSON.parse(
+            readFileSync(join(__dirname, '..', 'fixtures', 'bsb1', `${name}.json`), 'utf8'),
+        ) as { entries: Array<{ message: string; category: string; repeat: number }> };
+        const read = readBsb(golden(name))!;
+        expect(
+            read.entries.map(({ message, category, repeat }) => ({ message, category, repeat })),
+        ).toEqual(
+            expected.entries.map(({ message, category, repeat }) => ({
+                message,
+                category,
+                repeat,
+            })),
+        );
     });
 
     it('rejects lanes outside the format limits', () => {
@@ -165,7 +183,6 @@ describe('BreadcrumbRing', () => {
 
 describe('breadcrumbsAttachment', () => {
     const entry = (overrides: Partial<BreadcrumbEntry>): BreadcrumbEntry => ({
-        kind: 'event',
         seq: 1,
         timeMs: 1_796_650_001_000,
         lastTimeMs: 1_796_650_001_000,
@@ -177,23 +194,23 @@ describe('breadcrumbsAttachment', () => {
     });
     const runId = '00010203-0405-0607-0809-0a0b0c0d0e0f';
 
-    it('writes breadcrumbs.bsb with the session, both lanes and folded repeats', () => {
+    it('writes breadcrumbs.bsb with the session and folded repeats, in one lane', () => {
         const [file] = breadcrumbsAttachment(
             { sdkVersion: '1.2.3', sessionStartMs: 1_796_650_000_000, runId },
             [
                 entry({ data: { tab: 'privacy' } }),
                 entry({
-                    kind: 'log',
-                    seq: 1,
+                    seq: 2,
                     timeMs: 1_796_650_002_000,
                     lastTimeMs: 1_796_650_004_500,
                     repeat: 3,
                     level: 'warning',
-                    category: 'console',
+                    category: 'log',
                     message: 'Deprecated API',
+                    data: { process: 'renderer' },
                 }),
                 entry({
-                    seq: 2,
+                    seq: 3,
                     timeMs: 1_796_650_003_000,
                     lastTimeMs: 1_796_650_003_000,
                     truncated: true,
@@ -201,7 +218,7 @@ describe('breadcrumbsAttachment', () => {
             ],
         );
         expect(file.filename).toBe(BREADCRUMBS_FILE);
-        expect((file.data as Uint8Array).length).toBe(786_624);
+        expect((file.data as Uint8Array).length).toBe(524_480);
         const read = readBsb(file.data as Uint8Array)!;
         expect(read.header).toEqual({
             sdk: 'electron',
@@ -211,7 +228,6 @@ describe('breadcrumbsAttachment', () => {
         });
         expect(read.entries).toEqual([
             {
-                kind: 'event',
                 timeMs: 1_796_650_001_000,
                 lastTimeMs: 1_796_650_001_000,
                 repeat: 1,
@@ -221,22 +237,21 @@ describe('breadcrumbsAttachment', () => {
                 data: { tab: 'privacy' },
             },
             {
-                kind: 'log',
                 timeMs: 1_796_650_002_000,
                 lastTimeMs: 1_796_650_004_500,
                 repeat: 3,
                 level: 'warning',
-                category: 'console',
+                category: 'log',
                 message: 'Deprecated API',
+                data: { process: 'renderer' },
             },
             expect.objectContaining({ message: 'Clicked', truncated: true }),
         ]);
     });
 
-    it('keeps the newest entries of a lane when there are more than it holds', () => {
+    it('keeps the newest entries when there are more than the file holds', () => {
         const entries = Array.from({ length: 300 }, (_, i) =>
             entry({
-                kind: 'log',
                 seq: i + 1,
                 timeMs: 1_796_650_000_000 + i,
                 message: `line ${i + 1}`,

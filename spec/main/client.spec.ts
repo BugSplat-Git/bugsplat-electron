@@ -154,7 +154,6 @@ describe('BugSplatElectron', () => {
         expect(read?.header.sdk).toBe('electron');
         const [entry] = read!.entries;
         expect(entry).toMatchObject({
-            kind: 'event',
             category: 'ui',
             message: 'Opened settings',
             data: { tab: 'privacy' },

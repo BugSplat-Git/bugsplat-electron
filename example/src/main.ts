@@ -65,8 +65,8 @@ const bugsplat = init({
     // pauseReplay().
     replay: replayOn,
     // Experimental and off by default; the example turns them on. They go with every report,
-    // native crashes included. Log lines can contain personal data: automatic.console: false
-    // keeps breadcrumbs without them.
+    // native crashes included. Console messages (category log) can contain personal data:
+    // automatic.console: false leaves them out.
     breadcrumbs: process.env.BUGSPLAT_BREADCRUMBS !== '0',
     // e2e: prove main-process hang reports go through beforePost when one is set.
     beforePost:

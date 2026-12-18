@@ -535,7 +535,6 @@ describe('postPendingHang (next launch)', () => {
             mkdirSync(journal, { recursive: true });
             const entry = (seq: number, message: string, timeMs: number) =>
                 JSON.stringify({
-                    kind: 'event',
                     seq,
                     timeMs,
                     lastTimeMs: timeMs,
@@ -585,7 +584,7 @@ describe('postPendingHang (next launch)', () => {
                 logger: client.logger,
                 directory: breadcrumbsDirectoryOf(runs.directory),
             });
-            current.add('event', 'this run');
+            current.add('this run');
             client.runs = runs;
             client.breadcrumbs = current;
             const path = pendingFile(hang(savedSession({ replayRunId: hungRun })));

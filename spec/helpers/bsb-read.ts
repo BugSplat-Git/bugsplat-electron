@@ -1,10 +1,9 @@
 import { crc32 } from '../../src/main/replay-ring';
 
 const LEVELS = ['debug', 'info', 'warning', 'error', 'fatal'] as const;
-const KINDS: Record<number, 'event' | 'log'> = { 1: 'event', 2: 'log' };
+const KINDS = [1, 2];
 
 export interface ReadEntry {
-    kind: 'event' | 'log';
     timeMs: number;
     lastTimeMs: number;
     repeat: number;
@@ -55,17 +54,17 @@ export function readBsb(data: Uint8Array): ReadBreadcrumbs | null {
     ) {
         return null;
     }
-    const entries: Array<ReadEntry & { seq: number }> = [];
+    const entries: Array<ReadEntry & { seq: number; lane: number }> = [];
     let invalidSlots = 0;
     for (let i = 0; i < laneCount; i++) {
         const at = tableAt + laneEntrySize * i;
-        const kind = KINDS[b.readUInt32LE(at)];
+        const kind = b.readUInt32LE(at);
         const count = b.readUInt32LE(at + 4);
         const size = b.readUInt32LE(at + 8);
         const offset = b.readUInt32LE(at + 12);
         if (
             b.readUInt32LE(at + 16) !== crc32(b.subarray(at, at + 16)) ||
-            !kind ||
+            !KINDS.includes(kind) ||
             count < 1 ||
             count > 4096 ||
             size < 128 ||
@@ -73,7 +72,7 @@ export function readBsb(data: Uint8Array): ReadBreadcrumbs | null {
         ) {
             continue;
         }
-        const lane: Array<ReadEntry & { seq: number }> = [];
+        const lane: Array<ReadEntry & { seq: number; lane: number }> = [];
         for (let j = 0; j < count; j++) {
             const slotAt = offset + j * size;
             if (slotAt + size > b.length) {
@@ -113,7 +112,7 @@ export function readBsb(data: Uint8Array): ReadBreadcrumbs | null {
                 }
             }
             lane.push({
-                kind,
+                lane: i,
                 seq: seq / 2,
                 timeMs: Number(slot.readBigInt64LE(8)) / 1000,
                 lastTimeMs: Number(slot.readBigInt64LE(16)) / 1000,
@@ -127,12 +126,7 @@ export function readBsb(data: Uint8Array): ReadBreadcrumbs | null {
         }
         entries.push(...lane.sort((x, y) => x.seq - y.seq));
     }
-    entries.sort(
-        (x, y) =>
-            x.timeMs - y.timeMs ||
-            (x.kind === y.kind ? 0 : x.kind === 'event' ? -1 : 1) ||
-            x.seq - y.seq,
-    );
+    entries.sort((x, y) => x.timeMs - y.timeMs || x.lane - y.lane || x.seq - y.seq);
     return {
         header: {
             sdk: cString(b.subarray(40, 56)),
@@ -140,7 +134,7 @@ export function readBsb(data: Uint8Array): ReadBreadcrumbs | null {
             sessionStartMs: Number(b.readBigInt64LE(32)) / 1000,
             sessionId: b.toString('hex', 72, 88),
         },
-        entries: entries.map(({ seq: _seq, ...entry }) => entry),
+        entries: entries.map(({ seq: _seq, lane: _lane, ...entry }) => entry),
         invalidSlots,
     };
 }

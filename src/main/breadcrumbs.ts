@@ -28,17 +28,13 @@ export function breadcrumbsDirectoryOf(runDirectory: string): string {
 }
 
 /**
- * Breadcrumbs and log lines of this session, newest kept, in two lists with their own caps so
- * log lines never push breadcrumbs out. Entries added before `init()` are kept until
+ * Breadcrumbs of this session, newest kept. Entries added before `init()` are kept until
  * `configure()`, which drops them when breadcrumbs are off, or runs them through `beforeAdd` and
  * starts writing everything to disk.
  */
 export class BreadcrumbRecorder {
-    private readonly lanes: Record<BreadcrumbEntry['kind'], BreadcrumbEntry[]> = {
-        event: [],
-        log: [],
-    };
-    private readonly seq = { event: 0, log: 0 };
+    private list: BreadcrumbEntry[] = [];
+    private seq = 0;
     private options: ResolvedBreadcrumbOptions | null = null;
     private disabled = false;
     private journal: BreadcrumbJournal | null = null;
@@ -67,21 +63,15 @@ export class BreadcrumbRecorder {
         return !this.disabled;
     }
 
-    /** An event (`kind: 'event'`) or a log message (`kind: 'log'`). */
-    add(
-        kind: BreadcrumbEntry['kind'],
-        message: unknown,
-        options?: BreadcrumbOptions,
-        timeMs?: number,
-    ): void {
+    add(message: unknown, options?: BreadcrumbOptions, timeMs?: number): void {
         if (this.disabled || this.adding) {
             return;
         }
         this.adding = true;
         try {
-            const fitted = this.filter(kind, fitBreadcrumb(message, options ?? {}), timeMs);
+            const fitted = this.filter(fitBreadcrumb(message, options ?? {}), timeMs);
             if (fitted) {
-                this.commit(kind, fitted, timeMs ?? this.now());
+                this.commit(fitted, timeMs ?? this.now());
             }
         } catch (error) {
             this.logger?.warn('breadcrumbs: cannot add an entry', error);
@@ -106,8 +96,7 @@ export class BreadcrumbRecorder {
         this.logger = context.logger;
         if (!options) {
             this.disabled = true;
-            this.lanes.event = [];
-            this.lanes.log = [];
+            this.list = [];
             return;
         }
         this.options = options;
@@ -116,13 +105,11 @@ export class BreadcrumbRecorder {
             // As in add(): what the hook adds or logs while it runs is not recorded.
             this.adding = true;
             try {
-                for (const kind of ['event', 'log'] as const) {
-                    this.lanes[kind] = this.lanes[kind].flatMap((entry) => {
-                        const kept = this.filter(kind, entry, entry.timeMs);
-                        const { seq, timeMs, lastTimeMs, repeat } = entry;
-                        return kept ? [{ kind, seq, timeMs, lastTimeMs, repeat, ...kept }] : [];
-                    });
-                }
+                this.list = this.list.flatMap((entry) => {
+                    const kept = this.filter(entry, entry.timeMs);
+                    const { seq, timeMs, lastTimeMs, repeat } = entry;
+                    return kept ? [{ seq, timeMs, lastTimeMs, repeat, ...kept }] : [];
+                });
             } finally {
                 this.adding = false;
             }
@@ -145,7 +132,7 @@ export class BreadcrumbRecorder {
     }
 
     entries(): BreadcrumbEntry[] {
-        return capAndOrder([...this.lanes.event, ...this.lanes.log]);
+        return capAndOrder(this.list);
     }
 
     /**
@@ -173,7 +160,6 @@ export class BreadcrumbRecorder {
     }
 
     private filter(
-        kind: BreadcrumbEntry['kind'],
         entry: ReturnType<typeof fitBreadcrumb>,
         timeMs: number | undefined,
     ): ReturnType<typeof fitBreadcrumb> | null {
@@ -182,7 +168,6 @@ export class BreadcrumbRecorder {
             return entry;
         }
         const candidate: Breadcrumb = {
-            kind,
             timeMs: timeMs ?? this.now(),
             level: entry.level,
             category: entry.category,
@@ -208,13 +193,8 @@ export class BreadcrumbRecorder {
         return fitted;
     }
 
-    private commit(
-        kind: BreadcrumbEntry['kind'],
-        fitted: ReturnType<typeof fitBreadcrumb>,
-        timeMs: number,
-    ): void {
-        const lane = this.lanes[kind];
-        const latest = lane.at(-1);
+    private commit(fitted: ReturnType<typeof fitBreadcrumb>, timeMs: number): void {
+        const latest = this.list.at(-1);
         if (latest && sameContent(latest, fitted)) {
             latest.repeat += 1;
             // Renderer times can arrive out of order: keep the earliest and the latest.
@@ -227,19 +207,17 @@ export class BreadcrumbRecorder {
             this.journal?.write(latest);
             return;
         }
-        this.seq[kind] += 1;
+        this.seq += 1;
         const entry: BreadcrumbEntry = {
-            kind,
-            seq: this.seq[kind],
+            seq: this.seq,
             timeMs,
             lastTimeMs: timeMs,
             repeat: 1,
             ...fitted,
         };
-        lane.push(entry);
-        const cap = kind === 'event' ? BREADCRUMB_LIMITS.breadcrumbs : BREADCRUMB_LIMITS.logLines;
-        if (lane.length > cap) {
-            lane.splice(0, lane.length - cap);
+        this.list.push(entry);
+        if (this.list.length > BREADCRUMB_LIMITS.breadcrumbs) {
+            this.list.splice(0, this.list.length - BREADCRUMB_LIMITS.breadcrumbs);
         }
         this.journal?.write(entry);
     }
@@ -281,5 +259,5 @@ export function resetBreadcrumbsForTests(): void {
  * what is added before it is kept only if `init()` turns breadcrumbs on.
  */
 export function addBreadcrumb(message: string, options?: BreadcrumbOptions): void {
-    breadcrumbRecorder().add('event', message, options);
+    breadcrumbRecorder().add(message, options);
 }

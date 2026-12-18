@@ -113,7 +113,7 @@ async function runRendererScenario(name: string): Promise<void> {
         }
         case 'renderer-crash':
             console.error('Crashing the renderer on purpose');
-            // Let the breadcrumb and log line above reach the main process first: a crash in
+            // Let the breadcrumbs above reach the main process first: a crash in
             // the same task can drop messages the renderer has not sent yet.
             setTimeout(() => window.demo.crashRenderer(), 100);
             return;

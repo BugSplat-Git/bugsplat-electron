@@ -4,7 +4,7 @@
  * bundles this file.
  *
  * Layout (little-endian): a 128-byte header, a table of 32-byte lane entries, then each lane's
- * slots. A lane is one ring (1 = breadcrumbs, 2 = log lines); entry k of a lane lives in slot
+ * slots. A lane is one ring; the SDK writes one, of kind 1. Entry k of a lane lives in slot
  * `(k - 1) % slotCount`. A slot holds its committed sequence number `2k`, a CRC-32 over that
  * number and the rest of the entry, the first and latest times in Unix microseconds, the repeat
  * count, the level, flags, then the category, message and data JSON as UTF-8.
@@ -24,7 +24,6 @@ export const BSB1 = {
     maxCategory: 64,
     maxTotalSize: 4 * 1024 * 1024,
     kindBreadcrumbs: 1,
-    kindLogs: 2,
     flagMessageTruncated: 0x01,
     flagDataDropped: 0x02,
     maxEntries: 0x7fffffff,
@@ -37,8 +36,7 @@ export interface Bsb1Lane {
 }
 
 export const DEFAULT_LANES: readonly Bsb1Lane[] = [
-    { kind: BSB1.kindBreadcrumbs, slotCount: 128, slotSize: 2048 },
-    { kind: BSB1.kindLogs, slotCount: 256, slotSize: 2048 },
+    { kind: BSB1.kindBreadcrumbs, slotCount: 256, slotSize: 2048 },
 ];
 
 export interface Bsb1Header {

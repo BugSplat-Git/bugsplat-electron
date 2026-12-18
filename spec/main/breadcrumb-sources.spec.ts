@@ -203,7 +203,7 @@ describe('automatic breadcrumbs', () => {
         ]);
     });
 
-    it("keeps renderer console messages from the minimum level up as log lines, but not the SDK's own", () => {
+    it("keeps renderer console messages from the minimum level up in category log, but not the SDK's own", () => {
         const { app, entries } = setup();
         const contents = fakeContents();
         app.emit('web-contents-created', {}, contents);
@@ -224,9 +224,14 @@ describe('automatic breadcrumbs', () => {
         const guest = fakeContents('webview');
         app.emit('web-contents-created', {}, guest);
         guest.emit('console-message', { level: 'error', message: 'third party' });
-        expect(entries().map((e) => [e.kind, e.category, e.level, e.message, e.data])).toEqual([
-            ['log', 'console', 'warning', 'Deprecated API', { source: 'app://x.js', line: 7 }],
-            ['log', 'console', 'error', 'old style', { source: 'app://y.js', line: 12 }],
+        expect(entries().map((e) => [e.category, e.level, e.message, e.data])).toEqual([
+            [
+                'log',
+                'warning',
+                'Deprecated API',
+                { process: 'renderer', source: 'app://x.js', line: 7 },
+            ],
+            ['log', 'error', 'old style', { process: 'renderer', source: 'app://y.js', line: 12 }],
         ]);
     });
 
@@ -269,9 +274,9 @@ describe('automatic breadcrumbs', () => {
         target.debug('ignored below info');
         target.error('[bugsplat]', 'failed to post report');
         expect(original).toHaveBeenCalledWith('disk is %s', 'full');
-        expect(entries().map((e) => [e.category, e.level, e.message])).toEqual([
-            ['main', 'warning', 'disk is full'],
-            ['main', 'info', 'started'],
+        expect(entries().map((e) => [e.category, e.level, e.message, e.data])).toEqual([
+            ['log', 'warning', 'disk is full', { process: 'main' }],
+            ['log', 'info', 'started', { process: 'main' }],
         ]);
         dispose();
         target.warn('after dispose');

@@ -148,7 +148,7 @@ export interface ResolvedReplayOptions {
     maxSize: number;
 }
 
-/** Automatic events and log messages, each on by default once breadcrumbs are on. */
+/** Automatic breadcrumbs, each on by default once breadcrumbs are on. */
 export interface AutomaticBreadcrumbs {
     /** Pages that fail to load. */
     navigation?: boolean;
@@ -165,15 +165,15 @@ export interface AutomaticBreadcrumbs {
     /** Every error report the SDK sends. */
     error?: boolean;
     /**
-     * Console messages from renderers and the main process, from `logLevel` up, as log messages.
+     * Console messages from renderers and the main process, from `logLevel` up, as breadcrumbs in
+     * category `log` with `process` (`main` or `renderer`) in their data.
      * They can contain personal data (whatever your app logs); `false` turns off just these.
      */
     console?: boolean;
 }
 
-/** An entry as `beforeAdd` sees it. */
+/** A breadcrumb as `beforeAdd` sees it. */
 export interface Breadcrumb {
-    kind: 'event' | 'log';
     /** Unix milliseconds, on the same clock as the replay recording. */
     timeMs: number;
     level: BreadcrumbLevel;
@@ -189,9 +189,9 @@ export interface BreadcrumbsOptions {
     /** Default `true` when an options object is given; `breadcrumbs` itself is off by default. */
     enabled?: boolean;
     automatic?: AutomaticBreadcrumbs;
-    /** Lowest console level kept as a log message. Default `warning`. */
+    /** Lowest console level kept as a breadcrumb. Default `warning`. */
     logLevel?: BreadcrumbLevel;
-    /** Change an event or log message, or return `null` to drop it. An entry is dropped if this throws. */
+    /** Change a breadcrumb, or return `null` to drop it. A breadcrumb is dropped if this throws. */
     beforeAdd?: BeforeAddBreadcrumb;
 }
 
@@ -247,9 +247,9 @@ export interface BugSplatElectronOptions {
     replay?: boolean | ReplayOptions;
     /**
      * Experimental (the API and file format may change), opt-in, default `false`. Keep the last
-     * 128 events and 256 log messages and attach them to the reports the SDK sends. Log messages
-     * are console output and can contain personal data; `{ automatic: { console: false } }`
-     * keeps events without them. While breadcrumbs are off, `addBreadcrumb()` does nothing.
+     * 256 breadcrumbs and attach them to the reports the SDK sends. Console messages become
+     * breadcrumbs in category `log` and can contain personal data; `{ automatic: { console: false } }`
+     * leaves them out. While breadcrumbs are off, `addBreadcrumb()` does nothing.
      */
     breadcrumbs?: boolean | BreadcrumbsOptions;
     transport?: TransportOption;

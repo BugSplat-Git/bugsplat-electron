@@ -161,7 +161,7 @@ export class BugSplatElectron extends BugSplat {
 
     /** Leave a breadcrumb, sent with the next crash or error report. */
     addBreadcrumb(message: string, options?: BreadcrumbOptions): void {
-        this.breadcrumbs?.add('event', message, options);
+        this.breadcrumbs?.add(message, options);
     }
 
     /** Stop recording replay, e.g. on screens with account or payment details. */

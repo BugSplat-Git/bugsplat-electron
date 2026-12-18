@@ -80,7 +80,7 @@ function goneLevel(reason: string): BreadcrumbLevel {
     return reason === 'killed' ? 'warning' : 'error';
 }
 
-/** Automatic breadcrumbs and log lines, each behind its switch. Returns a disposer. */
+/** Automatic breadcrumbs, each behind its switch. Returns a disposer. */
 export function installBreadcrumbSources(
     client: BugSplatElectron,
     recorder: BreadcrumbRecorder,
@@ -98,7 +98,7 @@ export function installBreadcrumbSources(
         data?: BreadcrumbData,
     ): void => {
         if (!stopped) {
-            recorder.add('event', message, { category, level, data });
+            recorder.add(message, { category, level, data });
         }
     };
     const listen = (
@@ -322,14 +322,14 @@ export function installBreadcrumbSources(
         }
         const source = positional ? args[4] : event?.sourceId;
         const line = positional ? args[3] : event?.lineNumber;
-        const data: BreadcrumbData = {};
+        const data: BreadcrumbData = { process: 'renderer' };
         if (typeof source === 'string' && source) {
             data.source = urlWithoutQuery(source);
         }
         if (typeof line === 'number' && line > 0) {
             data.line = line;
         }
-        recorder.add('log', message, { category: 'console', level, data });
+        recorder.add(message, { category: 'log', level, data });
     };
 
     if (automatic.console) {
@@ -344,7 +344,11 @@ export function installBreadcrumbSources(
                 // Formatting runs the arguments' inspect hooks again: never let it throw here.
                 safe(() => {
                     if (!stopped && !isSdkLine(args[0])) {
-                        recorder.add('log', format(...args), { category: 'main', level });
+                        recorder.add(format(...args), {
+                            category: 'log',
+                            level,
+                            data: { process: 'main' },
+                        });
                     }
                 });
             };

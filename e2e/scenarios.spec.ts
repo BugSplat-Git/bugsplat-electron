@@ -597,7 +597,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
     const recordingTimes = (running: RunningApp): number[] =>
         expectRecordingOnDisk(running).frames.map((frame) => frame.timeMs);
 
-    it('breadcrumbs: a renderer error carries the breadcrumbs, log lines and the session start', async () => {
+    it('breadcrumbs: a renderer error carries the breadcrumbs, console warnings among them, and the session start', async () => {
         launch('renderer-throw');
         const report = await js.waitFor(isCrash);
         const { header, entries, messages } = breadcrumbsOf(report);
@@ -605,7 +605,6 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expect(messages).toContain('Window created');
         expect(entries).toContainEqual(
             expect.objectContaining({
-                kind: 'event',
                 category: 'ui',
                 message: 'Demo started',
                 data: { scenario: 'renderer-throw' },
@@ -613,15 +612,14 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         );
         expect(entries).toContainEqual(
             expect.objectContaining({
-                kind: 'log',
-                category: 'console',
+                category: 'log',
                 level: 'warning',
                 message: expect.stringContaining('Settings not found'),
+                data: expect.objectContaining({ process: 'renderer' }),
             }),
         );
         expect(entries).toContainEqual(
             expect.objectContaining({
-                kind: 'event',
                 category: 'network',
                 level: 'warning',
                 message: 'Request failed: GET app://bundle/settings.json',

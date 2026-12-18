@@ -15,15 +15,13 @@ export interface BreadcrumbOptions {
 }
 
 export const BREADCRUMB_LIMITS = {
-    /** Breadcrumbs kept; log lines have their own list so they never push breadcrumbs out. */
-    breadcrumbs: 128,
-    logLines: 256,
+    breadcrumbs: 256,
     categoryBytes: 64,
     /** Category, message and data together: a 2,048-byte slot less its 40-byte entry header. */
     entryBytes: 2008,
 } as const;
 
-/** A breadcrumb or log line after the SDK has validated and fitted it. */
+/** A breadcrumb after the SDK has validated and fitted it. */
 export interface FittedBreadcrumb {
     level: BreadcrumbLevel;
     category: string;

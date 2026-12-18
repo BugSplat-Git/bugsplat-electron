@@ -77,7 +77,6 @@ function writeJournal(directory: string, sessionStartMs: number, clockOffsetMs?:
     mkdirSync(directory, { recursive: true });
     const entry = (seq: number, timeMs: number) =>
         JSON.stringify({
-            kind: 'event',
             seq,
             timeMs,
             lastTimeMs: timeMs,

@@ -479,7 +479,6 @@ export function installIpc(
                 return;
             }
             client.breadcrumbs.add(
-                'event',
                 optionalString(raw.message, LIMITS.messageBytes) ?? '',
                 { category: raw.category, level: raw.level, data: raw.data } as never,
                 rendererTime(raw.timeMs),
