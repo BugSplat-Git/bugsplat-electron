@@ -49,9 +49,9 @@ function recorder(
 describe('BreadcrumbRecorder', () => {
     it('keeps entries added before it is configured', () => {
         const { crumbs, configure } = recorder();
-        crumbs.add('breadcrumb', 'early', { category: 'ui' });
+        crumbs.add('event', 'early', { category: 'ui' });
         configure();
-        crumbs.add('breadcrumb', 'late');
+        crumbs.add('event', 'late');
         expect(read(crumbs.attachments()).entries.map((e) => e.message)).toEqual(['early', 'late']);
     });
 
@@ -59,7 +59,7 @@ describe('BreadcrumbRecorder', () => {
         const { crumbs, configure, tick } = recorder();
         configure();
         for (let i = 0; i < 200; i++) {
-            crumbs.add('breadcrumb', `step ${i}`);
+            crumbs.add('event', `step ${i}`);
             tick(1);
         }
         for (let i = 0; i < 1000; i++) {
@@ -67,7 +67,7 @@ describe('BreadcrumbRecorder', () => {
             tick(1);
         }
         const { entries } = read(crumbs.attachments());
-        const breadcrumbs = entries.filter((e) => e.kind === 'breadcrumb');
+        const breadcrumbs = entries.filter((e) => e.kind === 'event');
         const logs = entries.filter((e) => e.kind === 'log');
         expect(breadcrumbs).toHaveLength(128);
         expect(breadcrumbs[0].message).toBe('step 72');
@@ -102,11 +102,11 @@ describe('BreadcrumbRecorder', () => {
             b.message.includes('secret') ? null : { ...b, message: b.message.toUpperCase() },
         );
         const { crumbs, configure } = recorder({ beforeAdd });
-        crumbs.add('breadcrumb', 'early');
-        crumbs.add('breadcrumb', 'early secret');
+        crumbs.add('event', 'early');
+        crumbs.add('event', 'early secret');
         configure();
         crumbs.add('log', 'late', { level: 'error' });
-        crumbs.add('breadcrumb', 'late secret');
+        crumbs.add('event', 'late secret');
         expect(read(crumbs.attachments()).entries.map((e) => e.message)).toEqual(['EARLY', 'LATE']);
         expect(beforeAdd).toHaveBeenCalledWith(
             expect.objectContaining({ kind: 'log', level: 'error', category: 'default' }),
@@ -116,9 +116,9 @@ describe('BreadcrumbRecorder', () => {
     it('keeps an entry marked truncated through a beforeAdd that passes it on', () => {
         const { crumbs, configure } = recorder({ beforeAdd: (b) => b });
         configure();
-        crumbs.add('breadcrumb', 'x'.repeat(10_000));
-        crumbs.add('breadcrumb', 'short', { data: { big: 'y'.repeat(10_000) } });
-        crumbs.add('breadcrumb', 'whole');
+        crumbs.add('event', 'x'.repeat(10_000));
+        crumbs.add('event', 'short', { data: { big: 'y'.repeat(10_000) } });
+        crumbs.add('event', 'whole');
         expect(read(crumbs.attachments()).entries.map((e) => e.truncated ?? false)).toEqual([
             true,
             true,
@@ -129,8 +129,8 @@ describe('BreadcrumbRecorder', () => {
     it('marks a folded repeat truncated when a later occurrence lost content', () => {
         const { crumbs, configure } = recorder();
         configure();
-        crumbs.add('breadcrumb', 'same');
-        crumbs.add('breadcrumb', 'same', { data: { big: 'y'.repeat(10_000) } });
+        crumbs.add('event', 'same');
+        crumbs.add('event', 'same', { data: { big: 'y'.repeat(10_000) } });
         const [entry] = read(crumbs.attachments()).entries;
         expect(entry).toEqual(expect.objectContaining({ repeat: 2, truncated: true }));
     });
@@ -138,11 +138,11 @@ describe('BreadcrumbRecorder', () => {
     it('does not recurse when beforeAdd adds while filtering the early entries', () => {
         const { crumbs, configure } = recorder({
             beforeAdd: (b) => {
-                crumbs.add('breadcrumb', b.message);
+                crumbs.add('event', b.message);
                 return b;
             },
         });
-        crumbs.add('breadcrumb', 'early');
+        crumbs.add('event', 'early');
         configure();
         const entries = read(crumbs.attachments()).entries;
         expect(entries.map((e) => [e.message, e.repeat])).toEqual([['early', 1]]);
@@ -156,7 +156,7 @@ describe('BreadcrumbRecorder', () => {
             },
         });
         configure();
-        crumbs.add('breadcrumb', 'signed in as fred@example.com', {
+        crumbs.add('event', 'signed in as fred@example.com', {
             data: { email: 'fred@example.com', plan: 'pro' },
         });
         const [entry] = read(crumbs.attachments()).entries;
@@ -175,16 +175,16 @@ describe('BreadcrumbRecorder', () => {
             },
         });
         configure();
-        crumbs.add('breadcrumb', 'kept');
+        crumbs.add('event', 'kept');
         crumbs.add('log', 'private', { level: 'error' });
         expect(read(crumbs.attachments()).entries.map((e) => e.message)).toEqual(['kept']);
     });
 
     it('turned off, it drops what it had and ignores new entries', () => {
         const crumbs = new BreadcrumbRecorder();
-        crumbs.add('breadcrumb', 'early');
+        crumbs.add('event', 'early');
         crumbs.configure(false, { sdkVersion: '1', logger: logger() });
-        crumbs.add('breadcrumb', 'late');
+        crumbs.add('event', 'late');
         expect(crumbs.attachments()).toEqual([]);
     });
 
@@ -192,10 +192,10 @@ describe('BreadcrumbRecorder', () => {
         const root = mkdtempSync(join(tmpdir(), 'bugsplat-breadcrumbs-'));
         const directory = join(root, 'breadcrumbs');
         const { crumbs, configure, tick } = recorder({}, directory);
-        crumbs.add('breadcrumb', 'before init');
+        crumbs.add('event', 'before init');
         configure();
         for (let i = 0; i < 300; i++) {
-            crumbs.add('breadcrumb', `step ${i}`, { data: { i } });
+            crumbs.add('event', `step ${i}`, { data: { i } });
             crumbs.add('log', 'same line', { level: 'warning' });
             tick(10);
         }
@@ -211,13 +211,13 @@ describe('BreadcrumbRecorder', () => {
     it('gives a dump only the entries up to its time, a later repeat counted once', () => {
         const { crumbs, configure, tick, base } = recorder({}, undefined, () => 5_000);
         configure();
-        crumbs.add('breadcrumb', 'before');
-        crumbs.add('breadcrumb', 'repeated');
+        crumbs.add('event', 'before');
+        crumbs.add('event', 'repeated');
         const crashedAt = base + 500 + 5_000; // on the wall clock
         tick(1000);
-        crumbs.add('breadcrumb', 'repeated');
+        crumbs.add('event', 'repeated');
         tick(1000);
-        crumbs.add('breadcrumb', 'after');
+        crumbs.add('event', 'after');
         const { entries } = read(crumbs.attachments(crashedAt));
         expect(entries.map((e) => [e.message, e.repeat])).toEqual([
             ['before', 1],
@@ -233,7 +233,7 @@ describe('BreadcrumbRecorder', () => {
         configure();
         // All in one turn: nothing drains in between.
         for (let i = 0; i < 5000; i++) {
-            crumbs.add('breadcrumb', `burst ${i}`);
+            crumbs.add('event', `burst ${i}`);
             tick(1);
         }
         await crumbs.flush();
@@ -250,8 +250,8 @@ describe('BreadcrumbRecorder', () => {
     it('keeps the earliest and latest time of a repeat that arrives out of order', () => {
         const { crumbs, configure, base } = recorder();
         configure();
-        crumbs.add('breadcrumb', 'same', {}, base + 3000);
-        crumbs.add('breadcrumb', 'same', {}, base + 1000);
+        crumbs.add('event', 'same', {}, base + 3000);
+        crumbs.add('event', 'same', {}, base + 1000);
         const [entry] = read(crumbs.attachments()).entries;
         expect([entry.timeMs, entry.lastTimeMs, entry.repeat]).toEqual([
             base + 1000,
@@ -267,8 +267,8 @@ describe('BreadcrumbRecorder', () => {
         const second = recorder({}, join(root, 'runs', 'b', 'breadcrumbs'));
         first.configure();
         second.configure();
-        first.crumbs.add('breadcrumb', 'first instance');
-        second.crumbs.add('breadcrumb', 'second instance');
+        first.crumbs.add('event', 'first instance');
+        second.crumbs.add('event', 'second instance');
         await Promise.all([first.crumbs.flush(), second.crumbs.flush()]);
         const messages = async (directory: string) =>
             read(await readBreadcrumbDirectory(directory)).entries.map((e) => e.message);
@@ -282,7 +282,7 @@ describe('BreadcrumbRecorder', () => {
         const { crumbs, configure, tick } = recorder({}, directory);
         configure();
         for (let i = 0; i < 2000; i++) {
-            crumbs.add('breadcrumb', `step ${i}`);
+            crumbs.add('event', `step ${i}`);
             tick(1);
             if (i % 100 === 0) {
                 await crumbs.flush();
@@ -308,9 +308,9 @@ describe('BreadcrumbRecorder', () => {
         const directory = join(root, 'breadcrumbs');
         const { crumbs, configure, tick } = recorder({}, directory);
         configure();
-        crumbs.add('breadcrumb', 'one');
+        crumbs.add('event', 'one');
         tick(5000);
-        crumbs.add('breadcrumb', 'two');
+        crumbs.add('event', 'two');
         await crumbs.flush();
         const start = sessionStartMs();
         const firstTime = read(crumbs.attachments()).entries[0].timeMs;
@@ -328,11 +328,11 @@ describe('BreadcrumbRecorder', () => {
         let wallOffset = 0;
         const { crumbs, configure, tick } = recorder({}, directory, () => wallOffset);
         configure();
-        crumbs.add('breadcrumb', 'before the clock change');
+        crumbs.add('event', 'before the clock change');
         tick(5000);
         // The wall clock is set back an hour; a dump written now has an mtime an hour earlier.
         wallOffset = -3_600_000;
-        crumbs.add('breadcrumb', 'after the clock change');
+        crumbs.add('event', 'after the clock change');
         await crumbs.flush();
         const lastTime = read(crumbs.attachments()).entries[1].timeMs;
         const dumpWrittenAt = lastTime + wallOffset + 1000;
@@ -352,13 +352,13 @@ describe('BreadcrumbRecorder', () => {
         let wallOffset = 0;
         const { crumbs, configure, tick } = recorder({}, directory, () => wallOffset);
         configure();
-        crumbs.add('breadcrumb', 'before the crash');
+        crumbs.add('event', 'before the crash');
         await crumbs.flush();
         const crashedAt = read(crumbs.attachments()).entries[0].timeMs + 500;
         tick(5000);
         // The run went on, then the wall clock was set back an hour.
         wallOffset = -3_600_000;
-        crumbs.add('breadcrumb', 'after the crash');
+        crumbs.add('event', 'after the crash');
         await crumbs.flush();
         expect(
             read(await readBreadcrumbDirectory(directory, { until: crashedAt })).entries.map(

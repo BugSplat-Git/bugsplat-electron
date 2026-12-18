@@ -1,10 +1,10 @@
 import { crc32 } from '../../src/main/replay-ring';
 
 const LEVELS = ['debug', 'info', 'warning', 'error', 'fatal'] as const;
-const KINDS: Record<number, 'breadcrumb' | 'log'> = { 1: 'breadcrumb', 2: 'log' };
+const KINDS: Record<number, 'event' | 'log'> = { 1: 'event', 2: 'log' };
 
 export interface ReadEntry {
-    kind: 'breadcrumb' | 'log';
+    kind: 'event' | 'log';
     timeMs: number;
     lastTimeMs: number;
     repeat: number;
@@ -130,7 +130,7 @@ export function readBsb(data: Uint8Array): ReadBreadcrumbs | null {
     entries.sort(
         (x, y) =>
             x.timeMs - y.timeMs ||
-            (x.kind === y.kind ? 0 : x.kind === 'breadcrumb' ? -1 : 1) ||
+            (x.kind === y.kind ? 0 : x.kind === 'event' ? -1 : 1) ||
             x.seq - y.seq,
     );
     return {

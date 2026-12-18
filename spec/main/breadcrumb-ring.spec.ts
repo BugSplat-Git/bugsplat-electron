@@ -165,7 +165,7 @@ describe('BreadcrumbRing', () => {
 
 describe('breadcrumbsAttachment', () => {
     const entry = (overrides: Partial<BreadcrumbEntry>): BreadcrumbEntry => ({
-        kind: 'breadcrumb',
+        kind: 'event',
         seq: 1,
         timeMs: 1_796_650_001_000,
         lastTimeMs: 1_796_650_001_000,
@@ -211,7 +211,7 @@ describe('breadcrumbsAttachment', () => {
         });
         expect(read.entries).toEqual([
             {
-                kind: 'breadcrumb',
+                kind: 'event',
                 timeMs: 1_796_650_001_000,
                 lastTimeMs: 1_796_650_001_000,
                 repeat: 1,

@@ -98,7 +98,7 @@ export function installBreadcrumbSources(
         data?: BreadcrumbData,
     ): void => {
         if (!stopped) {
-            recorder.add('breadcrumb', message, { category, level, data });
+            recorder.add('event', message, { category, level, data });
         }
     };
     const listen = (

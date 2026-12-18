@@ -35,10 +35,10 @@ export function breadcrumbsDirectoryOf(runDirectory: string): string {
  */
 export class BreadcrumbRecorder {
     private readonly lanes: Record<BreadcrumbEntry['kind'], BreadcrumbEntry[]> = {
-        breadcrumb: [],
+        event: [],
         log: [],
     };
-    private readonly seq = { breadcrumb: 0, log: 0 };
+    private readonly seq = { event: 0, log: 0 };
     private options: ResolvedBreadcrumbOptions | null = null;
     private disabled = false;
     private journal: BreadcrumbJournal | null = null;
@@ -67,7 +67,7 @@ export class BreadcrumbRecorder {
         return !this.disabled;
     }
 
-    /** A breadcrumb (`kind: 'breadcrumb'`) or a log line (`kind: 'log'`). */
+    /** An event (`kind: 'event'`) or a log message (`kind: 'log'`). */
     add(
         kind: BreadcrumbEntry['kind'],
         message: unknown,
@@ -106,7 +106,7 @@ export class BreadcrumbRecorder {
         this.logger = context.logger;
         if (!options) {
             this.disabled = true;
-            this.lanes.breadcrumb = [];
+            this.lanes.event = [];
             this.lanes.log = [];
             return;
         }
@@ -116,7 +116,7 @@ export class BreadcrumbRecorder {
             // As in add(): what the hook adds or logs while it runs is not recorded.
             this.adding = true;
             try {
-                for (const kind of ['breadcrumb', 'log'] as const) {
+                for (const kind of ['event', 'log'] as const) {
                     this.lanes[kind] = this.lanes[kind].flatMap((entry) => {
                         const kept = this.filter(kind, entry, entry.timeMs);
                         const { seq, timeMs, lastTimeMs, repeat } = entry;
@@ -145,7 +145,7 @@ export class BreadcrumbRecorder {
     }
 
     entries(): BreadcrumbEntry[] {
-        return capAndOrder([...this.lanes.breadcrumb, ...this.lanes.log]);
+        return capAndOrder([...this.lanes.event, ...this.lanes.log]);
     }
 
     /**
@@ -237,8 +237,7 @@ export class BreadcrumbRecorder {
             ...fitted,
         };
         lane.push(entry);
-        const cap =
-            kind === 'breadcrumb' ? BREADCRUMB_LIMITS.breadcrumbs : BREADCRUMB_LIMITS.logLines;
+        const cap = kind === 'event' ? BREADCRUMB_LIMITS.breadcrumbs : BREADCRUMB_LIMITS.logLines;
         if (lane.length > cap) {
             lane.splice(0, lane.length - cap);
         }
@@ -282,5 +281,5 @@ export function resetBreadcrumbsForTests(): void {
  * what is added before it is kept only if `init()` turns breadcrumbs on.
  */
 export function addBreadcrumb(message: string, options?: BreadcrumbOptions): void {
-    breadcrumbRecorder().add('breadcrumb', message, options);
+    breadcrumbRecorder().add('event', message, options);
 }

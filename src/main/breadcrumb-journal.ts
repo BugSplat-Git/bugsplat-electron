@@ -18,7 +18,7 @@ const JOURNAL_FORMAT = 'bugsplat-breadcrumbs-journal';
 const MAX_QUEUED_WRITES = 32;
 
 export interface BreadcrumbEntry extends FittedBreadcrumb {
-    kind: 'breadcrumb' | 'log';
+    kind: 'event' | 'log';
     /** Entry number within its kind, from 1. A repeat rewrites the entry with the same number. */
     seq: number;
     timeMs: number;
@@ -57,19 +57,19 @@ type JournalLine = BreadcrumbEntry & Partial<JournalClock>;
 
 /** Keep the newest entries of each kind within the caps, ordered for a reader. */
 export function capAndOrder(entries: Iterable<BreadcrumbEntry>): BreadcrumbEntry[] {
-    const byKind = { breadcrumb: [] as BreadcrumbEntry[], log: [] as BreadcrumbEntry[] };
+    const byKind = { event: [] as BreadcrumbEntry[], log: [] as BreadcrumbEntry[] };
     for (const entry of entries) {
         byKind[entry.kind].push(entry);
     }
     const newest = (list: BreadcrumbEntry[], cap: number) =>
         list.sort((a, b) => a.seq - b.seq).slice(-cap);
     return [
-        ...newest(byKind.breadcrumb, BREADCRUMB_LIMITS.breadcrumbs),
+        ...newest(byKind.event, BREADCRUMB_LIMITS.breadcrumbs),
         ...newest(byKind.log, BREADCRUMB_LIMITS.logLines),
     ].sort(
         (a, b) =>
             a.timeMs - b.timeMs ||
-            (a.kind === b.kind ? 0 : a.kind === 'breadcrumb' ? -1 : 1) ||
+            (a.kind === b.kind ? 0 : a.kind === 'event' ? -1 : 1) ||
             a.seq - b.seq,
     );
 }
@@ -88,7 +88,7 @@ export function breadcrumbsAttachment(
         sdkVersion: session.sdkVersion,
         sessionId: uuidBytes(session.runId),
     });
-    const lanes = { breadcrumb: 0, log: 1 };
+    const lanes = { event: 0, log: 1 };
     for (const entry of [...entries].sort((a, b) => a.seq - b.seq)) {
         ring.write(lanes[entry.kind], {
             timeUs: entry.timeMs * 1000,
@@ -275,7 +275,7 @@ function isEntry(value: unknown): value is BreadcrumbEntry {
     const entry = value as Partial<BreadcrumbEntry> | null;
     return (
         !!entry &&
-        (entry.kind === 'breadcrumb' || entry.kind === 'log') &&
+        (entry.kind === 'event' || entry.kind === 'log') &&
         typeof entry.seq === 'number' &&
         typeof entry.timeMs === 'number' &&
         typeof entry.lastTimeMs === 'number' &&

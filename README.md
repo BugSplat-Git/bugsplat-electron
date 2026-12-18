@@ -117,7 +117,7 @@ That's it. Throw an error in either process, or call `process.crash()`, and the 
 | `experimentalNativeRendererHangs` | `boolean`                       | `false`                          | Experimental. End a renderer hung outside JavaScript to capture a minidump of it; see [Renderer hangs outside JavaScript](#renderer-hangs-outside-javascript).                                    |
 | `experimentalMainProcessHangs`    | `boolean`                       | `false`                          | Experimental. Report main-process hangs with main's JavaScript stack; see [Main-process hangs (experimental)](#main-process-hangs-experimental).                                                  |
 | `replay`                          | `boolean \| ReplayOptions`      | `false`                          | Experimental, opt-in. Attach screenshots of the focused window from the last 20 seconds. They show everything on screen, typed passwords included; see [Replay](#replay-experimental).            |
-| `breadcrumbs`                     | `boolean \| BreadcrumbsOptions` | `false`                          | Experimental, opt-in. Breadcrumbs and log lines attached to the reports the SDK sends. Log lines can contain personal data; see [Breadcrumbs](#breadcrumbs-experimental).                         |
+| `breadcrumbs`                     | `boolean \| BreadcrumbsOptions` | `false`                          | Experimental, opt-in. Breadcrumbs (events and log messages) attached to the reports the SDK sends. Log messages can contain personal data; see [Breadcrumbs](#breadcrumbs-experimental).          |
 | `transport`                       | `'node' \| 'net' \| fetch`      | `'node'`                         | `'net'` sends JS reports through Electron's network stack from an in-memory session (system proxy, PAC and enterprise certificates; your app's cookies are never sent).                           |
 | `beforePost`                      | `(report) => report \| null`    |                                  | Inspect, modify or drop (`null`) every report before it is sent.                                                                                                                                  |
 | `trustSender`                     | `(event) => boolean`            | top-level frames, no `<webview>` | Which renderer frames may read the identity, change it and post reports. Set it if your app loads third-party pages in its own windows (see [Identity and attributes](#identity-and-attributes)). |
@@ -261,11 +261,13 @@ The [Replay docs](https://docs.bugsplat.com/sdks/desktop/electron#replay) cover 
 
 ## Breadcrumbs (experimental)
 
-Breadcrumbs are short notes about what happened before a report: a window opening, a request failing, a step your app marks. With `breadcrumbs: true`, every report the SDK sends carries the most recent breadcrumbs and console warnings and errors (log lines) as one file, `breadcrumbs.bsb`. Breadcrumbs are off by default and experimental: their options and the `breadcrumbs.bsb` format may change in a minor release.
+Breadcrumbs are a timeline of the moments before a crash. Each entry is either an event, recorded by the SDK or by your code, or a log message copied from your app's console. With `breadcrumbs: true`, every report the SDK sends carries the most recent entries as one file, `breadcrumbs.bsb`. Breadcrumbs are off by default and experimental: their options and the `breadcrumbs.bsb` format may change in a minor release.
 
-> **Log lines can contain personal data.** They are your app's console warnings and errors, so they carry whatever your code logs. `breadcrumbs: { automatic: { console: false } }` keeps breadcrumbs without log lines.
+The SDK records events itself, for example when a window opens, a process goes away or a request fails. It also copies console warnings and errors from the main process and renderers as log messages.
 
-The SDK adds breadcrumbs itself, for example when a window opens, a process goes away or a request fails. Add your own with `addBreadcrumb()`, from the main process or a renderer:
+> **Log messages can contain personal data.** They carry whatever your code logs. `breadcrumbs: { automatic: { console: false } }` keeps events without log messages.
+
+For steps your log doesn't contain, add your own events with `addBreadcrumb()`, from the main process or a renderer:
 
 ```ts
 import { addBreadcrumb, init } from '@bugsplat/electron';
@@ -283,7 +285,7 @@ While breadcrumbs are off, `addBreadcrumb()` does nothing, so the calls can stay
 > [!IMPORTANT]
 > **With breadcrumbs on, a main-process native crash is reported at the next launch, not when it happens.** See the note in [How it works](#how-it-works).
 
-The [Breadcrumbs docs](https://docs.bugsplat.com/sdks/desktop/electron#breadcrumbs) list the automatic breadcrumbs and their switches, the options and the size limits.
+The [Breadcrumbs docs](https://docs.bugsplat.com/sdks/desktop/electron#breadcrumbs) list the automatic events and their switches, the options and the size limits.
 
 ## Identity and attributes
 
