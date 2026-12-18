@@ -251,10 +251,10 @@ export async function readRunAttachments(
 export class NativeUploader {
     readonly launchedAt: number;
     /**
-     * Which dumps were sent, read once at start and saved by this process alone. Instances that
-     * share a crash database don't coordinate: each goes by what it read at start and the last
-     * to save wins, so a leftover dump can be sent more than once, and retry counts and the
-     * hourly rate limit are per instance.
+     * Which dumps were sent. Read at start, and again before each send and each save, when what
+     * another instance sharing the crash database recorded is merged in (see `merge()`). Nothing
+     * locks the file: two instances that read, send or save at the same moment can both send
+     * the same leftover dump, or both make an attempt within the hour of `rateLimit`.
      */
     private state: UploadState = { version: 1, reports: {} };
     private loaded: Promise<void>;
@@ -276,6 +276,8 @@ export class NativeUploader {
      * keeps that, never what the run has recorded since. `null` for one past `heldSnapshots`.
      */
     private readonly held = new Map<string, BugSplatAttachment[] | null>();
+    /** Entries pruned this run: never brought back from another instance's copy. */
+    private readonly pruned = new Set<string>();
     private chain: Promise<unknown> = Promise.resolve();
     private saving: Promise<void> = Promise.resolve();
     private prepared: Promise<void> = Promise.resolve();
@@ -806,9 +808,19 @@ export class NativeUploader {
             return Promise.resolve(false);
         }
         this.busy.add(dump.id);
-        const run = this.chain.then(() => (this.isPending(dump.id) ? this.send(dump) : false));
+        const run = this.chain.then(() => this.upload(dump));
         this.chain = run.catch(() => undefined);
         return run.finally(() => this.busy.delete(dump.id));
+    }
+
+    /** Upload a dump unless another instance has sent it since this one read the state. */
+    private async upload(dump: Dump): Promise<boolean> {
+        if (!this.isPending(dump.id)) {
+            return false;
+        }
+        // When the state can't be read now, the copy in memory decides.
+        await this.merge().catch(() => undefined);
+        return this.isPending(dump.id) ? this.send(dump) : false;
     }
 
     private async send(dump: Dump): Promise<boolean> {
@@ -849,7 +861,7 @@ export class NativeUploader {
         if (this.deps.rateLimit) {
             const reserved = await this.reserveAttempt();
             if (reserved === 'unknown') {
-                // The attempt couldn't be recorded: try at a later launch.
+                // The state couldn't be read or written: try at a later launch.
                 return false;
             }
             if (reserved === 'limited') {
@@ -964,6 +976,42 @@ export class NativeUploader {
         return parseState(text);
     }
 
+    /**
+     * Take in what another instance sharing the state file recorded: per dump, the newer entry
+     * wins, and on a tie a final one (sent or skipped) beats `trying`, so a dump it sent stays
+     * sent. Of two `trying` entries the one more runs have tried wins, whatever their times: the
+     * wall clock may have gone back between launches, and the count must not.
+     */
+    private async merge(): Promise<void> {
+        const disk = await this.readState();
+        if (!disk) {
+            return;
+        }
+        for (const [id, report] of Object.entries(disk.reports)) {
+            const mine = this.state.reports[id];
+            // A final state (sent, skipped) beats `trying` whatever the clocks say: a dump is
+            // never tried again once one is recorded.
+            const later =
+                mine?.status === 'trying' && report.status === 'trying' && report.runs !== mine.runs
+                    ? report.runs > mine.runs
+                    : !!mine && report.at > mine.at;
+            const newer =
+                !mine ||
+                (mine.status === 'trying' && report.status !== 'trying') ||
+                (later && (mine.status === 'trying') === (report.status === 'trying'));
+            if (!this.pruned.has(id) && newer) {
+                this.state.reports[id] = report;
+            }
+        }
+        if (
+            disk.lastAttemptAt !== undefined &&
+            (this.state.lastAttemptAt === undefined ||
+                disk.lastAttemptAt > this.state.lastAttemptAt)
+        ) {
+            this.state.lastAttemptAt = disk.lastAttemptAt;
+        }
+    }
+
     private async mark(id: string, status: ReportState['status'], runs = 0): Promise<void> {
         this.state.reports[id] = { status, runs, at: this.now() };
         if (status !== 'trying') {
@@ -979,6 +1027,7 @@ export class NativeUploader {
         for (const [id, report] of Object.entries(this.state.reports)) {
             if (!present.has(id) && this.now() - report.at > NATIVE_UPLOAD_LIMITS.maxAgeMs) {
                 delete this.state.reports[id];
+                this.pruned.add(id);
                 changed = true;
             }
         }
@@ -1030,20 +1079,22 @@ export class NativeUploader {
     }
 
     /**
-     * With `rateLimit`: check the hour since the last attempt and record this one before it is
-     * made. One that can't be recorded isn't made, so a later launch still finds the hour kept.
+     * With `rateLimit`: check the hour since the last attempt, another instance's included, and
+     * record this one before it is made. One that can't be recorded isn't made, so a later
+     * launch still finds the hour kept.
      */
     private reserveAttempt(): Promise<'reserved' | 'limited' | 'unknown'> {
         const run = this.saving.then(async () => {
-            const last = this.state.lastAttemptAt;
-            if (
-                last !== undefined &&
-                this.now() - last < NATIVE_UPLOAD_LIMITS.rateLimitIntervalMs
-            ) {
-                return 'limited' as const;
-            }
-            this.state.lastAttemptAt = this.now();
             try {
+                await this.merge();
+                const last = this.state.lastAttemptAt;
+                if (
+                    last !== undefined &&
+                    this.now() - last < NATIVE_UPLOAD_LIMITS.rateLimitIntervalMs
+                ) {
+                    return 'limited' as const;
+                }
+                this.state.lastAttemptAt = this.now();
                 await this.persist();
                 return 'reserved' as const;
             } catch (error) {
@@ -1063,10 +1114,14 @@ export class NativeUploader {
         await fs.rename(temporary, this.deps.statePath);
     }
 
-    /** Save the state, then drop what was kept for the dumps whose final state it now holds. */
+    /**
+     * Merge with the file and save, then drop what was kept for the dumps whose final state is
+     * now on disk.
+     */
     private async write(): Promise<void> {
         try {
             const saving = [...this.unsaved];
+            await this.merge();
             await this.persist();
             for (const id of saving) {
                 this.unsaved.delete(id);

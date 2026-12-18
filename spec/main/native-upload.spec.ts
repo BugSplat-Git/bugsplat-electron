@@ -645,6 +645,62 @@ describe('NativeUploader', () => {
         expect(test.state().reports[uuid(1)].status).toBe('sent');
     });
 
+    it('sends a dump once when two instances share the crash database', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        test.addDump(2, 120_000);
+        const [first, second] = [test.uploader(), test.uploader()];
+        // The second read the state before the first sent anything; it must not send them again.
+        await second.keepEarlierReplays();
+        expect(await first.uploadEarlierDumps()).toBe(2);
+        expect(await second.uploadEarlierDumps()).toBe(0);
+        expect(await test.uploader().uploadEarlierDumps()).toBe(0);
+        expect(test.posted.map((post) => post.files.upload_file_minidump).sort()).toEqual([
+            `${uuid(1)}.dmp`,
+            `${uuid(2)}.dmp`,
+        ]);
+        expect(test.state().reports[uuid(1)].status).toBe('sent');
+        expect(test.state().reports[uuid(2)].status).toBe('sent');
+    });
+
+    it('keeps a dump another instance sent in the same millisecond it was marked trying', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        const statePath = join(test.root, 'native-uploads.json');
+        const write = (status: string) =>
+            writeFileSync(
+                statePath,
+                JSON.stringify({
+                    version: 1,
+                    reports: { [uuid(1)]: { status, runs: 1, at: NOW } },
+                }),
+            );
+        write('trying');
+        const uploader = test.uploader();
+        await uploader.keepEarlierReplays();
+        write('sent');
+        expect(await uploader.uploadEarlierDumps()).toBe(0);
+        expect(test.posted).toHaveLength(0);
+        expect(test.state().reports[uuid(1)].status).toBe('sent');
+    });
+
+    it('does not write over what another instance saved while its own upload was under way', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        const statePath = join(test.root, 'native-uploads.json');
+        const other = { status: 'sent', runs: 1, at: NOW };
+        const post = test.fetch.getMockImplementation()!;
+        test.fetch.mockImplementationOnce(async (url, init) => {
+            const saved = JSON.parse(readFileSync(statePath, 'utf8'));
+            saved.reports[uuid(9)] = other;
+            writeFileSync(statePath, JSON.stringify(saved));
+            return post(url, init);
+        });
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+        expect(test.state().reports[uuid(9)]).toEqual(other);
+        expect(test.state().reports[uuid(1)].status).toBe('sent');
+    });
+
     it.skipIf(process.platform === 'win32')(
         'keeps the copy of a recording private to the user',
         async () => {
@@ -1113,6 +1169,18 @@ describe('NativeUploader', () => {
         test.advance(NATIVE_UPLOAD_LIMITS.rateLimitIntervalMs);
         test.addDump(3, 1_000);
         expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+    });
+
+    it('with rateLimit, sends one dump an hour across two instances sharing the database', async () => {
+        const test = setup({ rateLimit: true });
+        test.addDump(1, 60_000);
+        test.addDump(2, 120_000);
+        // Both read the state before either makes its attempt.
+        const [first, second] = [test.uploader(), test.uploader(randomUUID())];
+        await second.keepEarlierReplays();
+        expect(await first.uploadEarlierDumps()).toBe(1);
+        expect(await second.uploadEarlierDumps()).toBe(0);
+        expect(test.posted).toHaveLength(1);
     });
 
     it('with rateLimit, makes one attempt, without retries, and leaves the dump for later', async () => {
