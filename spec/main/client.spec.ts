@@ -6,6 +6,9 @@ import { readBsb } from '../helpers/bsb-read';
 import { BreadcrumbRecorder } from '../../src/main/breadcrumbs';
 import { describe, expect, it, vi } from 'vitest';
 import { createTestClient, okResponse, postedExceptions } from '../helpers/client';
+import type { PendingReport } from '../../src/main/options';
+
+const postedGroup = (body: FormData) => body.get('group') ?? body.get('title');
 
 describe('BugSplatElectron', () => {
     it('posts with merged identity, notes and context attributes', async () => {
@@ -120,10 +123,20 @@ describe('BugSplatElectron', () => {
 
     it('posts feedback with the same identity', async () => {
         const { client, lastBody, lastUrl } = createTestClient({ user: 'u' });
-        await client.postFeedback('Title');
+        await client.postFeedback('Bug');
         expect(lastUrl()).toBe('https://fred.bugsplat.com/post/feedback/');
-        expect(lastBody().get('title')).toBe('Title');
+        expect(postedGroup(lastBody())).toBe('Bug');
         expect(lastBody().get('user')).toBe('u');
+    });
+
+    it('hands the feedback group to beforePost, which can change it', async () => {
+        const beforePost = vi.fn((report: PendingReport) => ({ ...report, group: 'Friction' }));
+        const { client, lastBody } = createTestClient({ beforePost });
+        await client.postFeedback('Bug');
+        expect(beforePost).toHaveBeenCalledWith(
+            expect.objectContaining({ kind: 'feedback', group: 'Bug' }),
+        );
+        expect(postedGroup(lastBody())).toBe('Friction');
     });
 
     it('attaches additionalFilePaths and skips missing files', async () => {

@@ -18,7 +18,9 @@ import { startCaptureServer, type CaptureServer, type CapturedRequest } from './
 
 const attrs = (request: CapturedRequest): Record<string, string> =>
     JSON.parse(request.fields.attributes ?? '{}') as Record<string, string>;
-const isFeedback = (request: CapturedRequest): boolean => 'title' in request.fields;
+const feedbackGroup = (request: CapturedRequest): string | undefined =>
+    request.fields.group ?? request.fields.title;
+const isFeedback = (request: CapturedRequest): boolean => feedbackGroup(request) !== undefined;
 const isCrash = (request: CapturedRequest): boolean => !isFeedback(request);
 /** One entry of the `exceptions` chain: the posted error first, each linked error after it. */
 interface PostedException {
@@ -200,7 +202,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
 
         launch('renderer-feedback');
         const feedback = await js.waitFor(isFeedback);
-        expect(feedback.fields.title).toBe('Feedback from the example page');
+        expect(feedbackGroup(feedback)).toBe('Idea');
         expect(feedback.fields.description).toBe('BugSplat rocks!');
         expect(feedback.fields.user).toBe('Fred');
     });
