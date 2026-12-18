@@ -61,6 +61,24 @@ describe('buildCrashReporterOptions', () => {
         });
     });
 
+    it('names the run and the main process in every dump when the SDK uploads them', () => {
+        const options = buildCrashReporterOptions(
+            {
+                ...context,
+                runId: '3f0e2f0c-9d0a-4b6e-8a53-0d7c1a2b3c4d',
+                native: nativeOptions({ globalExtra: { 'bugsplat.main': '1', build: '42' } }),
+            },
+            logger(),
+        );
+        expect(options.globalExtra).toMatchObject({
+            build: '42',
+            'bugsplat.run': '3f0e2f0c-9d0a-4b6e-8a53-0d7c1a2b3c4d',
+            // This process's id: a dump of this process is the main process's.
+            'bugsplat.main': String(process.pid),
+        });
+        expect(options.extra).toEqual({});
+    });
+
     it('honours overrides', () => {
         const options = buildCrashReporterOptions(
             {

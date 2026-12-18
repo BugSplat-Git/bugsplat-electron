@@ -73,9 +73,11 @@ describe('createFetch', () => {
         expect(await (await createFetch('net')('https://x')).text()).toBe('net');
     });
 
-    it('passes custom fetch through and injects into bugsplat', () => {
-        const custom = vi.fn();
-        expect(createFetch(custom as unknown as typeof fetch)).toBe(custom);
+    it('passes custom fetch through and injects into bugsplat', async () => {
+        const custom = vi.fn(async () => new Response('custom'));
+        const fetchImpl = createFetch(custom as unknown as typeof fetch);
+        expect(await (await fetchImpl('https://x', { method: 'POST' })).text()).toBe('custom');
+        expect(custom).toHaveBeenCalledWith('https://x', { method: 'POST' });
         const client = {} as { _fetch?: unknown };
         injectFetch(client as never, custom as unknown as typeof fetch);
         expect(client._fetch).toBe(custom);

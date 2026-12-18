@@ -1,3 +1,4 @@
+import type { BreadcrumbOptions } from './breadcrumbs';
 import type { IdentityPatch, IdentitySnapshot } from './identity';
 
 export const PROTOCOL_VERSION = 1;
@@ -12,8 +13,12 @@ export const CHANNELS = {
     post: 'bugsplat:post',
     /** renderer → main, `ipcRenderer.invoke`. */
     update: 'bugsplat:update',
+    /** renderer → main, `ipcRenderer.invoke`, `{ paused: boolean }`. */
+    replay: 'bugsplat:replay',
     /** main → frame, `webFrameMain.send`. */
     identity: 'bugsplat:identity',
+    /** renderer → main, `ipcRenderer.send`, `BreadcrumbMessage`. */
+    breadcrumb: 'bugsplat:breadcrumb',
 } as const;
 
 export const LIMITS = {
@@ -40,6 +45,8 @@ export interface BridgeConfig {
     version: string;
     sdkVersion: string;
     capture: CaptureConfig;
+    /** Absent from older main bundles. */
+    breadcrumbs?: { network: boolean };
 }
 
 export interface HelloRequest {
@@ -54,6 +61,14 @@ export interface HelloResponse {
     protocolVersion: number;
     config: BridgeConfig;
     identity: IdentitySnapshot;
+    /** The main process's session clock when it answered. Absent from older main bundles. */
+    clockMs?: number;
+}
+
+export interface BreadcrumbMessage extends BreadcrumbOptions {
+    message: string;
+    /** Stamped by the renderer on the main process's session clock. */
+    timeMs?: number;
 }
 
 export interface SerializedError {
@@ -129,6 +144,10 @@ export interface BugSplatBridge {
     onIdentity(listener: (snapshot: IdentitySnapshot) => void): () => void;
     post(request: PostRequest): Promise<PostResult>;
     update(patch: IdentityPatch): Promise<void>;
+    /** Pause or resume replay capture in the main process. Absent in older preloads. */
+    setReplayPaused?(paused: boolean): Promise<void>;
+    /** Leave a breadcrumb in the main process. Absent in older preloads. */
+    addBreadcrumb?(message: string, options?: BreadcrumbOptions): void;
     /** Called by the renderer SDK once it owns error capture; the preload stops its fallback capture. */
     claim(): void;
 }

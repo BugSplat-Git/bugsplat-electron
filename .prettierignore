@@ -7,3 +7,4 @@ example/build/
 e2e/artifacts/
 package-lock.json
 CHANGELOG.md
+spec/fixtures/

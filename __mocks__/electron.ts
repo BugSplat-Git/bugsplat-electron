@@ -28,6 +28,7 @@ export const app = Object.assign(new EventEmitter(), {
     exit: vi.fn(),
     quit: vi.fn(),
     getPath: vi.fn(() => '/tmp/fake'),
+    setPath: vi.fn(),
     commandLine: {
         hasSwitch: vi.fn(() => false),
         getSwitchValue: vi.fn(() => ''),
@@ -85,6 +86,10 @@ export const net = {
     fetch: vi.fn(),
 };
 
+export const powerMonitor = new EventEmitter();
+
+export const autoUpdater = new EventEmitter();
+
 export const utilityProcess = {
     fork: vi.fn(),
 };
@@ -104,6 +109,8 @@ export default {
     webContents,
     BrowserWindow,
     net,
+    powerMonitor,
+    autoUpdater,
     utilityProcess,
     protocol,
 };

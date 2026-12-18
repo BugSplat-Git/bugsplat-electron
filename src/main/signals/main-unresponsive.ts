@@ -1,3 +1,4 @@
+import type { BugSplatAttachment } from 'bugsplat';
 import { app, dialog } from 'electron';
 import { promises as fs } from 'node:fs';
 import { url as inspectorUrl } from 'node:inspector';
@@ -6,6 +7,12 @@ import { Worker } from 'node:worker_threads';
 import watchdogSource from 'virtual:main-watchdog-worker';
 import type { Logger } from '../../shared/logger';
 import type { BugSplatElectron } from '../client';
+import { readBreadcrumbDirectory } from '../breadcrumb-journal';
+import { breadcrumbsDirectoryOf } from '../breadcrumbs';
+import { replayDirectoryOf } from '../replay';
+import { readReplayDirectory } from '../replay-ring';
+import { isRunId } from '../runs';
+import { sessionNowMs } from '../clock';
 import {
     DEFAULT_HANG_SETTINGS,
     MAIN_HANG_REPORT_INTERVAL_MS,
@@ -13,6 +20,7 @@ import {
     parsePendingHang,
     pingIntervalFor,
     toMainHangError,
+    type HangSession,
     type MainToWorker,
     type HangSettings,
     type PostedFrom,
@@ -59,6 +67,66 @@ export function defaultPendingHangPath(): string {
 let claims = 0;
 
 /**
+ * When the pending report was written, on the clock screenshots and breadcrumbs are stamped
+ * with: the session time saved with it, or, for a report saved without one, the file's time.
+ */
+async function writtenAt(claim: string, session: HangSession): Promise<number | undefined> {
+    if (session.sessionMs !== undefined) {
+        return session.sessionMs;
+    }
+    return (await fs.stat(claim).catch(() => null))?.mtimeMs;
+}
+
+/**
+ * The recording the hung run left in its run directory (read at the next launch, or by another
+ * instance sharing userData), unless it went on recording after the pending file was written:
+ * then the run recovered and the recording no longer shows the hang.
+ */
+async function previousRunReplay(
+    client: BugSplatElectron,
+    claim: string,
+    session: HangSession,
+): Promise<BugSplatAttachment[]> {
+    const runs = client.runs;
+    const runId = session.replayRunId;
+    if (!runs || !client.replay || !isRunId(runId)) {
+        return [];
+    }
+    const written = await writtenAt(claim, session);
+    if (written === undefined) {
+        return [];
+    }
+    return readReplayDirectory(replayDirectoryOf(runs.directoryOf(runId)), {
+        newestBefore: written + 5000,
+        runId,
+    });
+}
+
+/** The breadcrumbs the hung run left in its run directory, up to when the pending file was written. */
+async function previousRunBreadcrumbs(
+    client: BugSplatElectron,
+    claim: string,
+    session: HangSession,
+): Promise<BugSplatAttachment[]> {
+    const runs = client.runs;
+    const runId = session.replayRunId;
+    if (!runs || !client.breadcrumbs?.directory || !isRunId(runId)) {
+        return [];
+    }
+    const directory = breadcrumbsDirectoryOf(runs.directoryOf(runId));
+    // The session time saved with the report is on the journal's own clock; a file time is a
+    // wall-clock time, which the journal maps through the clock offsets it recorded.
+    if (session.sessionMs !== undefined) {
+        return readBreadcrumbDirectory(directory, { untilSessionMs: session.sessionMs + 1000 });
+    }
+    const written = (await fs.stat(claim).catch(() => null))?.mtimeMs;
+    if (written === undefined) {
+        return [];
+    }
+    return readBreadcrumbDirectory(directory, { until: written + 1000 });
+}
+
+/**
  * Post the hang report(s) the watchdog left on disk through the client (so `beforePost` and the
  * transport apply), under the database, application, version and identity of the session that
  * hung. Each file is first renamed to a name only this call uses, so a newer report the watchdog
@@ -103,6 +171,16 @@ export async function postPendingHang(
                 continue;
             }
             const { report, session } = pending;
+            // The current recording and breadcrumbs only go with this run's own report:
+            // instances sharing userData share the pending file, so it may be another run's.
+            const own =
+                postedFrom === 'pending' &&
+                isRunId(session.replayRunId) &&
+                session.replayRunId === client.runs?.runId;
+            const replay = own ? undefined : await previousRunReplay(client, claim, session);
+            const breadcrumbs = own
+                ? undefined
+                : await previousRunBreadcrumbs(client, claim, session);
             await client.report({
                 kind: 'crash',
                 origin: 'main.unresponsive',
@@ -116,6 +194,8 @@ export async function postPendingHang(
                     application: session.application,
                     version: session.version,
                 },
+                replay,
+                breadcrumbs,
             });
             posted += 1;
         } catch (error) {
@@ -207,6 +287,10 @@ export function installMainUnresponsive(
         // beforePost and a custom transport only exist on main: never bypass them.
         workerMayPost: !resolved.beforePost && resolved.transport === 'node',
         pendingPath: deps.pendingPath,
+        replayDirectory: client.replay?.directory,
+        breadcrumbsDirectory: client.breadcrumbs?.directory,
+        replayRunId: client.runs?.runId,
+        sessionNowMs: sessionNowMs(),
     };
 
     let worker: WatchdogWorker;

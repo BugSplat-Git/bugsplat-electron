@@ -65,6 +65,18 @@ export interface WatchdogConfig {
      */
     workerMayPost: boolean;
     pendingPath: string;
+    /** Replay directory; the worker attaches the recording while main is stuck. */
+    replayDirectory?: string;
+    /** Breadcrumbs journal directory, attached the same way. */
+    breadcrumbsDirectory?: string;
+    /** This run's id, saved with a pending report to find its recording and breadcrumbs later. */
+    replayRunId?: string;
+    /**
+     * The session clock (shared by breadcrumbs and screenshots) when this config was made. The
+     * worker carries it forward on its own monotonic clock, so a pending report records when it
+     * was written in the clock its recording uses, whatever the wall clock does.
+     */
+    sessionNowMs?: number;
 }
 
 /** A hang the worker found, ready to post. */
@@ -262,6 +274,10 @@ export interface HangSession {
     application: string;
     version: string;
     identity: IdentitySnapshot;
+    /** The run whose recording may be attached at the next launch. */
+    replayRunId?: string;
+    /** When the report was written, on the session clock of the run that hung. */
+    sessionMs?: number;
 }
 
 export interface PendingHang {
@@ -314,6 +330,10 @@ export function parsePendingHang(text: string): PendingHang | null {
                 application: session.application,
                 version: session.version,
                 identity: session.identity,
+                ...(isString(session.replayRunId) ? { replayRunId: session.replayRunId } : {}),
+                ...(typeof session.sessionMs === 'number' && Number.isFinite(session.sessionMs)
+                    ? { sessionMs: session.sessionMs }
+                    : {}),
             },
         };
     } catch {
