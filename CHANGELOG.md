@@ -1,3 +1,10 @@
+## [2.0.1](https://github.com/BugSplat-Git/bugsplat-electron/compare/v2.0.0...v2.0.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* stop the breadcrumbs warning at a clean quit ([#32](https://github.com/BugSplat-Git/bugsplat-electron/issues/32)) ([99f9a69](https://github.com/BugSplat-Git/bugsplat-electron/commit/99f9a69538ca0e36b43c9bb3d4eff6e936b2c108))
+
 # [2.0.0](https://github.com/BugSplat-Git/bugsplat-electron/compare/v1.4.0...v2.0.0) (2026-12-18)
 
 
