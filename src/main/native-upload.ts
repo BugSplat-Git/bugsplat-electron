@@ -356,6 +356,8 @@ export class NativeUploader {
     private waiting = 0;
     /** Dumps whose final state is not on disk yet: their recordings are kept until it is. */
     private readonly unsaved = new Set<string>();
+    /** The claims this instance holds on dumps, each until `releaseClaim()`. */
+    private readonly claims = new Map<string, Lock>();
     private retrySave: ReturnType<typeof setTimeout> | undefined;
     /** Dumps a process-gone notification has already waited for. */
     private readonly goneDumps = new Set<string>();
@@ -830,6 +832,7 @@ export class NativeUploader {
         if (!release) {
             return false;
         }
+        this.claims.set(dump.id, release);
         try {
             try {
                 // Another instance may have sent it since this one read the state.
@@ -840,8 +843,19 @@ export class NativeUploader {
             }
             return this.isPending(dump.id) ? await this.send(dump) : false;
         } finally {
-            await release();
+            // A dump whose final state couldn't be saved stays claimed: on disk it still reads
+            // as not sent, and another instance would send it again. write() gives the claim
+            // up once the state is saved.
+            if (!this.unsaved.has(dump.id)) {
+                await this.releaseClaim(dump.id);
+            }
         }
+    }
+
+    private async releaseClaim(id: string): Promise<void> {
+        const release = this.claims.get(id);
+        this.claims.delete(id);
+        await release?.();
     }
 
     private async send(dump: Dump): Promise<boolean> {
@@ -1168,6 +1182,7 @@ export class NativeUploader {
             for (const id of saving) {
                 this.unsaved.delete(id);
                 await this.dropReplay(id);
+                await this.releaseClaim(id);
             }
         } catch (error) {
             this.deps.logger.warn('cannot record which crash dumps were sent', error);

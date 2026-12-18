@@ -935,6 +935,36 @@ describe('NativeUploader', () => {
         expect(readdirSync(kept)).toEqual([]);
     });
 
+    it('keeps its claim on a dump it sent until that is saved, so a second instance cannot send it again', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        const statePath = join(test.root, 'native-uploads.json');
+        const claim = join(test.root, 'native-upload-claims', uuid(1));
+        // The state can't be written while a directory has its temporary file's name.
+        const temporary = `${statePath}.${process.pid}.tmp`;
+        mkdirSync(temporary);
+        const first = test.uploader();
+        expect(await first.uploadEarlierDumps()).toBe(1);
+        expect(existsSync(statePath)).toBe(false);
+        expect(existsSync(claim)).toBe(true);
+
+        // A second instance starts while the first is running. Nothing on disk says the dump
+        // was sent, so only the claim keeps it from sending the dump again.
+        test.live.add(test.mine);
+        const second = test.uploader(randomUUID());
+        expect(await second.uploadEarlierDumps()).toBe(0);
+        expect(test.posted).toHaveLength(1);
+
+        // The first instance's next save, for another dump, records both and gives the claim up.
+        rmSync(temporary, { recursive: true });
+        test.addDump(2, 1_000_000);
+        expect(await first.uploadEarlierDumps()).toBe(1);
+        expect(test.state().reports[uuid(1)].status).toBe('sent');
+        expect(existsSync(claim)).toBe(false);
+        expect(await second.uploadEarlierDumps()).toBe(0);
+        expect(test.posted).toHaveLength(2);
+    });
+
     it('sends nothing while it cannot read which dumps were sent, and keeps that record', async () => {
         const test = setup();
         test.addDump(1, 60_000);
