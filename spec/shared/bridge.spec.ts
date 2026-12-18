@@ -124,4 +124,31 @@ describe('createBridge', () => {
         bridge.claim();
         expect(onClaim).toHaveBeenCalled();
     });
+
+    it("sends breadcrumbs stamped on the main process's clock", () => {
+        const { ipc } = fakeIpc({ ...hello(), clockMs: 1_796_650_000_000 });
+        const send = vi.fn();
+        let monotonic = 100;
+        const bridge = createBridge({
+            ...deps(),
+            ipcRenderer: { ...ipc, send },
+            monotonic: () => monotonic,
+        });
+        monotonic += 250;
+        bridge.addBreadcrumb!('Opened settings', { category: 'ui', data: { tab: 'a' } });
+        expect(send).toHaveBeenCalledWith(CHANNELS.breadcrumb, {
+            message: 'Opened settings',
+            category: 'ui',
+            level: undefined,
+            data: { tab: 'a' },
+            timeMs: 1_796_650_000_250,
+        });
+    });
+
+    it('leaves the time to the main process when it gave none', () => {
+        const { ipc } = fakeIpc(hello());
+        const send = vi.fn();
+        createBridge({ ...deps(), ipcRenderer: { ...ipc, send } }).addBreadcrumb!('x');
+        expect(send.mock.calls[0][1].timeMs).toBeUndefined();
+    });
 });

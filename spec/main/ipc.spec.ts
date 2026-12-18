@@ -5,6 +5,8 @@ import {
     validateIdentityPatch,
     validatePostRequest,
 } from '../../src/main/ipc';
+import { BreadcrumbRecorder } from '../../src/main/breadcrumbs';
+import { sessionNowMs } from '../../src/main/clock';
 import { emptyIdentity } from '../../src/shared/identity';
 import { CHANNELS, LIMITS, PROTOCOL_VERSION, type HelloResponse } from '../../src/shared/protocol';
 import { createTestClient, postedExceptions } from '../helpers/client';
@@ -425,5 +427,34 @@ describe('trustTopLevelFrames', () => {
         expect(trustTopLevelFrames({ senderFrame: { parent: null } } as never)).toBe(true);
         expect(trustTopLevelFrames({ senderFrame: { parent: {} } } as never)).toBe(false);
         expect(trustTopLevelFrames({ senderFrame: null } as never)).toBe(false);
+    });
+
+    it('adds breadcrumbs from trusted renderers on the session clock', () => {
+        const { listeners, event, client } = setup();
+        const recorder = new BreadcrumbRecorder();
+        client.breadcrumbs = recorder;
+        const hello = event();
+        listeners.get(CHANNELS.hello)!(hello, { protocolVersion: PROTOCOL_VERSION });
+        const clockMs = (hello.returnValue as HelloResponse).clockMs!;
+        expect(Math.abs(clockMs - sessionNowMs())).toBeLessThan(1000);
+
+        const add = listeners.get(CHANNELS.breadcrumb)!;
+        add(event(), {
+            message: 'Saved',
+            category: 'ui',
+            level: 'info',
+            timeMs: clockMs,
+            data: { n: 1 },
+        });
+        add(event(), { message: 'From the future', timeMs: clockMs + 60_000 });
+        add(event({ senderFrame: { parent: {} } }), { message: 'Untrusted' });
+        add(event(), 'not an object');
+        const entries = recorder.entries();
+        expect(entries.map((e) => [e.message, e.category, e.data])).toEqual([
+            ['Saved', 'ui', { n: 1 }],
+            ['From the future', 'default', undefined],
+        ]);
+        expect(entries[0].timeMs).toBe(clockMs);
+        expect(entries[1].timeMs).toBeLessThan(clockMs + 60_000);
     });
 });

@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -10,6 +10,10 @@ import {
     type LaunchOptions,
     type RunningApp,
 } from './launch';
+import { BREADCRUMBS_FILE } from '../src/main/breadcrumb-ring';
+import { readMinidumpUploadInfo } from '../src/main/minidump';
+import { REPLAY_FILE, readRing } from '../src/main/replay-ring';
+import { readBsb } from '../spec/helpers/bsb-read';
 import { startCaptureServer, type CaptureServer, type CapturedRequest } from './servers';
 
 const attrs = (request: CapturedRequest): Record<string, string> =>
@@ -203,9 +207,16 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expect(feedback.fields.user).toBe('Fred');
     });
 
+    const fromCrashpad = (request: CapturedRequest): boolean =>
+        /^Crashpad\//.test(String(request.headers['user-agent'] ?? ''));
+    // Replay and breadcrumbs off: Crashpad uploads native crashes itself, right away.
+    const crashpadUploads = { extraEnv: { BUGSPLAT_REPLAY: '0', BUGSPLAT_BREADCRUMBS: '0' } };
+
     it('main-crash: native crash in main uploads a minidump with identity crash keys', async () => {
-        launch('main-crash');
+        launch('main-crash', crashpadUploads);
         const crash = await crashpad.waitFor();
+        expect(fromCrashpad(crash)).toBe(true);
+        expect(Object.keys(crash.files)).toEqual(['upload_file_minidump']);
         expectProcessType(crash, 'browser');
         expect(crash.fields.prod).toBe('Electron');
         expect(crash.fields.ver).toBe(electronVersion);
@@ -243,6 +254,8 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         launch('utility-crash');
         const crash = await crashpad.waitFor();
         expectProcessType(crash, 'utility');
+        // Every process's dumps name the run, so the SDK sends each with its run's recording.
+        expect(crash.fields['bugsplat.run']).toMatch(/^[0-9a-f-]{36}$/);
         expect(crash.fields.product).toBe('bugsplat-electron-example');
         expect(crash.fields.version).toBe('1.0.0');
         expect(crash.files.upload_file_minidump?.magic).toBe('MDMP');
@@ -251,7 +264,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
     it.skipIf(!existsSync(exampleAddon))(
         'addon-crash: native addon crash uploads a minidump',
         async () => {
-            launch('addon-crash');
+            launch('addon-crash', crashpadUploads);
             const crash = await crashpad.waitFor();
             expectProcessType(crash, 'browser');
             expect(crash.files.upload_file_minidump?.magic).toBe('MDMP');
@@ -388,4 +401,299 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expect(report.files['attachment.txt']?.size).toBeGreaterThan(0);
         expect(await running.exited).toBe(1);
     });
+
+    /** The directory of the only run that used this userData folder. */
+    const runDir = (running: RunningApp) => {
+        const runs = join(running.userData, 'bugsplat', 'runs');
+        const names = readdirSync(runs);
+        expect(names).toHaveLength(1);
+        return join(runs, names[0]);
+    };
+    const replayFile = (running: RunningApp) => join(runDir(running), 'replay', REPLAY_FILE);
+    /** A BSR1 ring from this SDK holding JPEG screenshots of the example's window. */
+    const expectFrames = (blob: Uint8Array | undefined) => {
+        const ring = blob ? readRing(blob) : null;
+        expect(ring).toMatchObject({ sdk: 'electron', intervalMs: 1000, maxWidth: 640 });
+        expect(ring!.frames.length).toBeGreaterThan(0);
+        for (const frame of ring!.frames) {
+            expect(Buffer.from(blob!.subarray(frame.offset, frame.offset + 2))).toEqual(
+                Buffer.from([0xff, 0xd8]),
+            );
+            expect(Math.max(frame.width, frame.height)).toBeLessThanOrEqual(640);
+        }
+        return ring!;
+    };
+    const expectRecordingOnDisk = (running: RunningApp) =>
+        expectFrames(readFileSync(replayFile(running)));
+    const expectRecordingAttached = (report: CapturedRequest) =>
+        expectFrames(report.files[REPLAY_FILE]?.data);
+
+    it('replay: a renderer error carries screenshots of the window', async () => {
+        launch('renderer-throw');
+        const report = await js.waitFor(isCrash);
+        const ring = expectRecordingAttached(report);
+        expect(Object.keys(report.files).filter((name) => name.startsWith('replay'))).toEqual([
+            REPLAY_FILE,
+        ]);
+        expect(ring.frames.at(-1)!.timeMs).toBeLessThanOrEqual(report.receivedAt);
+    });
+
+    it('replay: the recording is on disk after a renderer crash', async () => {
+        const running = launch('renderer-crash');
+        await crashpad.waitFor();
+        expectRecordingOnDisk(running);
+    });
+
+    const crashMain = async (extra: Partial<LaunchOptions> = {}): Promise<RunningApp> => {
+        const running = launch('main-crash', extra);
+        // Older Electron on Linux may not exit promptly after the crash.
+        await Promise.race([running.exited, new Promise((resolve) => setTimeout(resolve, 15_000))]);
+        await running.kill();
+        return running;
+    };
+
+    it('replay: the recording is on disk after a native crash in main', async () => {
+        expectRecordingOnDisk(await crashMain());
+    });
+
+    /** The process a posted minidump is of. */
+    const processIdOf = (crash: CapturedRequest): number | undefined =>
+        readMinidumpUploadInfo(crash.files.upload_file_minidump?.data ?? new Uint8Array())
+            ?.processId;
+
+    const expectDumpWithRecording = (crash: CapturedRequest) => {
+        expect(fromCrashpad(crash)).toBe(false);
+        expect(crash.files.upload_file_minidump?.magic).toBe('MDMP');
+        expect(crash.fields.prod).toBe('Electron');
+        expect(crash.fields.ver).toBe(electronVersion);
+        expect(crash.fields.guid).toMatch(/^[0-9a-f-]{36}$/);
+        expectIdentity(crash.fields, true);
+        expectRecordingAttached(crash);
+    };
+
+    it('replay: a renderer minidump is sent by the SDK with the recording, once', async () => {
+        const running = launch('renderer-crash');
+        const crash = await crashpad.waitFor();
+        expectDumpWithRecording(crash);
+        expectProcessType(crash, 'renderer');
+        // Every dump names the run's main process, and this dump is of another one.
+        expect(crash.fields['bugsplat.main']).toMatch(/^\d+$/);
+        expect(String(processIdOf(crash))).not.toBe(crash.fields['bugsplat.main']);
+        expect(crash.fields.page).toBe('index');
+        await js.expectNone();
+        const state = join(running.userData, 'bugsplat', 'native-uploads.json');
+        const deadline = Date.now() + 10_000;
+        while (!readFileSync(state, 'utf8').includes('"sent"') && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        await running.kill();
+
+        launch('main-post', { userData: running.userData });
+        await js.waitFor(isCrash);
+        await crashpad.expectNone((request) => request !== crash, 8_000);
+    }, 60_000);
+
+    it("replay: a main-process minidump is sent at the next launch with the crashed run's recording", async () => {
+        const crashed = await crashMain();
+        expect(crashpad.requests).toHaveLength(0);
+        const crashedRecording = readFileSync(replayFile(crashed));
+
+        launch('main-post', { userData: crashed.userData });
+        const crash = await crashpad.waitFor(undefined, 30_000);
+        expectDumpWithRecording(crash);
+        expectProcessType(crash, 'browser');
+        // Where Electron names no process type, this tells the SDK the dump is main's.
+        expect(String(processIdOf(crash))).toBe(crash.fields['bugsplat.main']);
+        expect(crash.files[REPLAY_FILE]?.data?.equals(crashedRecording)).toBe(true);
+    }, 90_000);
+
+    it("replay: with two instances sharing userData, a main crash in one is sent with that one's recording and breadcrumbs", async () => {
+        const survivor = launch('main-post');
+        await js.waitFor(isCrash);
+        const runs = join(survivor.userData, 'bugsplat', 'runs');
+        const [survivorRun] = readdirSync(runs);
+        const others: RunningApp[] = [];
+        const start = (scenario: string) => {
+            const running = launchExample({
+                scenario,
+                submitUrl: crashpad.url,
+                jsUrl: js.url,
+                userData: survivor.userData,
+            });
+            others.push(running);
+            return running;
+        };
+        try {
+            const crashed = start('main-crash');
+            await Promise.race([
+                crashed.exited,
+                new Promise((resolve) => setTimeout(resolve, 15_000)),
+            ]);
+            await crashed.kill();
+            // The survivor may send it as soon as the crashed run is over; a later launch
+            // does otherwise.
+            start('main-post');
+            const crash = await crashpad.waitFor(undefined, 30_000);
+            expectDumpWithRecording(crash);
+            expectProcessType(crash, 'browser');
+            const crashedRun = crash.fields['bugsplat.run'];
+            expect(crashedRun).toMatch(/^[0-9a-f-]{36}$/);
+            expect(crashedRun).not.toBe(survivorRun);
+            // Its breadcrumbs too: the survivor's ('main-post') are not among them.
+            const started = breadcrumbsOf(crash)
+                .entries.filter((entry) => entry.message === 'Demo started')
+                .map((entry) => (entry.data as { scenario?: string } | undefined)?.scenario);
+            expect(started).toEqual(['main-crash']);
+            const crashedRecording = readFileSync(join(runs, crashedRun, 'replay', REPLAY_FILE));
+            expect(crash.files[REPLAY_FILE]?.data?.equals(crashedRecording)).toBe(true);
+            // The survivor kept running, and nothing touched its recording.
+            expect(survivor.child.exitCode).toBeNull();
+            expect(existsSync(join(runs, survivorRun, 'replay', REPLAY_FILE))).toBe(true);
+            // Nothing locks the record of sent dumps: if the survivor and the new launch reach
+            // this dump at the same moment, both may send it. No other dump is sent.
+            const dump = crash.files.upload_file_minidump?.name;
+            await crashpad.expectNone(
+                (request) => request.files.upload_file_minidump?.name !== dump,
+                5_000,
+            );
+        } finally {
+            await Promise.all(others.map((running) => running.kill()));
+        }
+    }, 120_000);
+
+    it('without replay or breadcrumbs, Crashpad uploads native crashes directly', async () => {
+        launch('renderer-crash', { extraEnv: { BUGSPLAT_REPLAY: '0', BUGSPLAT_BREADCRUMBS: '0' } });
+        const crash = await crashpad.waitFor();
+        expect(fromCrashpad(crash)).toBe(true);
+        expect(Object.keys(crash.files)).toEqual(['upload_file_minidump']);
+        expectIdentity(crash.fields, true);
+    });
+
+    it('replay: a renderer hang report carries the recording', async () => {
+        launch('renderer-hang');
+        expectRecordingAttached(await js.waitFor(isCrash, 110_000));
+    }, 120_000);
+
+    it('replay: the watchdog attaches the recording while main is stuck', async () => {
+        launch('main-hang');
+        const report = await js.waitFor(isMainHang, 30_000);
+        expect(attrs(report)['bugsplat.postedFrom']).toBe('watchdog');
+        expectRecordingAttached(report);
+    }, 60_000);
+
+    it("replay: a hang posted at the next launch carries the hung run's recording", async () => {
+        const env = { BUGSPLAT_E2E_BEFORE_POST: '1', BUGSPLAT_E2E_HANG_MS: '120000' };
+        const hung = launch('main-hang', { extraEnv: env });
+        const pending = pendingHang(hung);
+        const deadline = Date.now() + 30_000;
+        while (!existsSync(pending) && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        await hung.kill();
+        const hungRecording = readFileSync(replayFile(hung));
+
+        launch('main-post', {
+            userData: hung.userData,
+            extraEnv: { BUGSPLAT_E2E_BEFORE_POST: '1' },
+        });
+        const report = await js.waitFor(isMainHang, 30_000);
+        expect(attrs(report)['bugsplat.postedFrom']).toBe('next-launch');
+        expectRecordingAttached(report);
+        expect(report.files[REPLAY_FILE]?.data?.equals(hungRecording)).toBe(true);
+    }, 90_000);
+
+    const breadcrumbsOf = (report: CapturedRequest) => {
+        const data = report.files[BREADCRUMBS_FILE]?.data;
+        expect(
+            data,
+            `no ${BREADCRUMBS_FILE}: ${Object.keys(report.files).join(', ')}`,
+        ).toBeDefined();
+        const read = readBsb(data!);
+        expect(read?.header.sdk).toBe('electron');
+        const { header, entries } = read!;
+        return { header, entries, messages: entries.map((entry) => entry.message) };
+    };
+    const recordingTimes = (running: RunningApp): number[] =>
+        expectRecordingOnDisk(running).frames.map((frame) => frame.timeMs);
+
+    it('breadcrumbs: a renderer error carries the breadcrumbs, console warnings among them, and the session start', async () => {
+        launch('renderer-throw');
+        const report = await js.waitFor(isCrash);
+        const { header, entries, messages } = breadcrumbsOf(report);
+        expect(messages).toContain('App starting');
+        expect(messages).toContain('Window created');
+        expect(entries).toContainEqual(
+            expect.objectContaining({
+                category: 'ui',
+                message: 'Demo started',
+                data: { scenario: 'renderer-throw' },
+            }),
+        );
+        expect(entries).toContainEqual(
+            expect.objectContaining({
+                category: 'log',
+                level: 'warning',
+                message: expect.stringContaining('Settings not found'),
+                data: expect.objectContaining({ process: 'renderer' }),
+            }),
+        );
+        expect(entries).toContainEqual(
+            expect.objectContaining({
+                category: 'network',
+                level: 'warning',
+                message: 'Request failed: GET app://bundle/settings.json',
+                data: { status: 404, api: 'fetch' },
+            }),
+        );
+        // The screenshots and the breadcrumbs share one session clock.
+        const ring = expectRecordingAttached(report);
+        expect(ring.sessionStartMs).toBe(header.sessionStartMs);
+        for (const entry of entries) {
+            expect(entry.timeMs).toBeGreaterThanOrEqual(header.sessionStartMs);
+        }
+    });
+
+    // The dump can be sent before the renderer's last console line or the process-gone event
+    // reaches main, so only what happened before the crash is certain to be in it.
+    const demoStarted = (scenario: string) =>
+        expect.objectContaining({ category: 'ui', message: 'Demo started', data: { scenario } });
+
+    it('breadcrumbs: a renderer minidump carries them', async () => {
+        launch('renderer-crash');
+        const crash = await crashpad.waitFor();
+        const { entries, messages } = breadcrumbsOf(crash);
+        expect(messages).toContain('Window created');
+        expect(entries).toContainEqual(demoStarted('renderer-crash'));
+    });
+
+    it("breadcrumbs: a main-process minidump carries the crashed run's breadcrumbs at the next launch", async () => {
+        const crashed = await crashMain();
+        const times = recordingTimes(crashed);
+        launch('main-post', { userData: crashed.userData });
+        const crash = await crashpad.waitFor(undefined, 30_000);
+        const { messages, entries } = breadcrumbsOf(crash);
+        expect(messages).toContain('Crashing the main process on purpose');
+        expect(entries).toContainEqual(
+            expect.objectContaining({ message: 'Demo started', data: { scenario: 'main-crash' } }),
+        );
+        expect(times.length).toBeGreaterThan(0);
+        const last = Math.max(...entries.map((entry) => entry.lastTimeMs));
+        expect(Math.abs(last - Math.max(...times))).toBeLessThan(5_000);
+    }, 90_000);
+
+    it('breadcrumbs: with replay off, dumps still carry them', async () => {
+        launch('renderer-crash', { extraEnv: { BUGSPLAT_REPLAY: '0' } });
+        const crash = await crashpad.waitFor();
+        expect(fromCrashpad(crash)).toBe(false);
+        expect(crash.files[REPLAY_FILE]).toBeUndefined();
+        expect(breadcrumbsOf(crash).entries).toContainEqual(demoStarted('renderer-crash'));
+    });
+
+    it('breadcrumbs: the watchdog attaches them while main is stuck', async () => {
+        launch('main-hang');
+        const report = await js.waitFor(isMainHang, 30_000);
+        expect(breadcrumbsOf(report).entries).toContainEqual(
+            expect.objectContaining({ message: 'Demo started', data: { scenario: 'main-hang' } }),
+        );
+    }, 60_000);
 });

@@ -13,6 +13,8 @@ import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { Session, type Debugger } from 'node:inspector';
 import { dirname } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
+import { readBreadcrumbDirectory } from '../breadcrumb-journal';
+import { readReplayDirectory } from '../replay-ring';
 import { mergeReportOptions } from '../report';
 import {
     HANDOFF_MS,
@@ -39,6 +41,12 @@ import {
 const IN_JS_PAUSE_MS = 1000;
 
 const config = workerData as WatchdogConfig;
+/** Where the session clock was when the worker started, by the worker's monotonic clock. */
+const startedAt = performance.now();
+const sessionNow = (): number | undefined =>
+    config.sessionNowMs === undefined
+        ? undefined
+        : Math.round(config.sessionNowMs + performance.now() - startedAt);
 const port = parentPort;
 let identity = config.identity;
 const detector = new StallDetector(config, performance.now());
@@ -133,6 +141,14 @@ async function postFromWorker(report: MainHangReport): Promise<void> {
             ...mainHangAttributes(report, 'watchdog'),
         },
         undefined,
+        [
+            ...(config.replayDirectory
+                ? await readReplayDirectory(config.replayDirectory, { runId: config.replayRunId })
+                : []),
+            ...(config.breadcrumbsDirectory
+                ? await readBreadcrumbDirectory(config.breadcrumbsDirectory)
+                : []),
+        ],
     );
     const result = await client.post(toMainHangError(report), options);
     if (result.error) {
@@ -186,6 +202,8 @@ function writePendingHang(report: MainHangReport): void {
             application: config.application,
             version: config.version,
             identity,
+            replayRunId: config.replayRunId,
+            sessionMs: sessionNow(),
         }),
     );
     renameSync(temporary, config.pendingPath);

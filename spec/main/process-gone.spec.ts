@@ -139,4 +139,49 @@ describe('installProcessGone', () => {
         expect(app.listenerCount('render-process-gone')).toBe(0);
         expect(app.listenerCount('child-process-gone')).toBe(0);
     });
+
+    describe('with the SDK uploading native dumps', () => {
+        const withUploader = (processGone = {}) => {
+            const test = setup(processGone);
+            const onProcessGone = vi.fn(async () => 1);
+            test.client.nativeUploader = { onProcessGone } as never;
+            test.client.dumpsCarryReplay = true;
+            return { ...test, onProcessGone };
+        };
+
+        it('sends the dump of a crashed renderer or child process', () => {
+            const { app, onProcessGone } = withUploader();
+            app.emit('render-process-gone', {}, wc(), { reason: 'crashed', exitCode: 11 });
+            app.emit('child-process-gone', {}, { type: 'GPU', reason: 'oom', exitCode: -1 });
+            app.emit('render-process-gone', {}, wc(), { reason: 'clean-exit', exitCode: 0 });
+            expect(onProcessGone).toHaveBeenCalledTimes(2);
+        });
+
+        it('leaves the recording off companion reports of processes that leave a dump', () => {
+            const { app, report } = withUploader({ renderer: ['crashed', 'abnormal-exit'] });
+            app.emit('render-process-gone', {}, wc(), { reason: 'crashed', exitCode: 11 });
+            app.emit('render-process-gone', {}, wc(), { reason: 'abnormal-exit', exitCode: 1 });
+            expect(report.mock.calls[0][0].replay).toEqual([]);
+            expect(report.mock.calls[1][0].replay).toBeUndefined();
+            expect(report.mock.calls[0][0].breadcrumbs).toBeUndefined();
+        });
+
+        it('keeps the recording on those reports when the dumps do not carry it', () => {
+            const { app, report, client } = withUploader({ renderer: ['crashed'] });
+            client.dumpsCarryReplay = false;
+            app.emit('render-process-gone', {}, wc(), { reason: 'crashed', exitCode: 11 });
+            expect(report.mock.calls[0][0].replay).toBeUndefined();
+        });
+
+        it('leaves the breadcrumbs off those reports only when the dumps carry them', () => {
+            const { app, report, client } = withUploader({
+                renderer: ['crashed', 'abnormal-exit'],
+            });
+            client.dumpsCarryBreadcrumbs = true;
+            app.emit('render-process-gone', {}, wc(), { reason: 'crashed', exitCode: 11 });
+            app.emit('render-process-gone', {}, wc(), { reason: 'abnormal-exit', exitCode: 1 });
+            expect(report.mock.calls[0][0].breadcrumbs).toEqual([]);
+            expect(report.mock.calls[1][0].breadcrumbs).toBeUndefined();
+        });
+    });
 });

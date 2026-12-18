@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
 import { basename } from 'node:path';
 import type { Logger } from '../shared/logger';
 import { LIMITS } from '../shared/protocol';
+import { sdkRequest } from './net-breadcrumbs';
 import type { FetchLike, TransportOption } from './options';
 
 /**
@@ -18,7 +19,8 @@ export const NET_TRANSPORT_PARTITION = 'bugsplat-transport';
 /** Resolve the `transport` option to a fetch implementation. */
 export function createFetch(transport: TransportOption): FetchLike {
     if (typeof transport === 'function') {
-        return transport;
+        // Its requests are the SDK's own too, however it sends them.
+        return (input, init) => sdkRequest(() => transport(input, init));
     }
     const nodeFetch: FetchLike = (input, init) => globalThis.fetch(input, init);
     if (transport === 'node') {
@@ -34,10 +36,12 @@ export function createFetch(transport: TransportOption): FetchLike {
             typeof net.fetch
         >[0];
         const options = init as Parameters<typeof net.fetch>[1];
-        if (typeof transportSession.fetch === 'function') {
-            return transportSession.fetch(request, options);
-        }
-        return net.fetch(request, options);
+        const target = transportSession;
+        return sdkRequest(() =>
+            typeof target.fetch === 'function'
+                ? target.fetch(request, options)
+                : net.fetch(request, options),
+        );
     };
 }
 

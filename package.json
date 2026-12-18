@@ -24,7 +24,8 @@
         "unhandled",
         "exception",
         "oom",
-        "unresponsive"
+        "unresponsive",
+        "replay"
     ],
     "main": "./dist/main.js",
     "module": "./dist/main.mjs",

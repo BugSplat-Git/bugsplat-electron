@@ -1,6 +1,12 @@
 import { app, crashReporter } from 'electron';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getClient, init, registerInitStep, resetForTests } from '../../src/main/init';
+import { addBreadcrumb } from '../../src/main/breadcrumbs';
+import { BREADCRUMBS_FILE } from '../../src/main/breadcrumb-ring';
+import { readBsb } from '../helpers/bsb-read';
 import type { Logger } from '../../src/shared/logger';
 
 const quiet = { captureUncaughtExceptions: false, captureUnhandledRejections: false };
@@ -34,6 +40,167 @@ describe('init', () => {
         client.removeAttribute('plan');
         expect(crashReporter.removeExtraParameter).toHaveBeenCalledWith('plan');
         expect(getClient()).toBe(client);
+    });
+
+    describe('native uploads with replay', () => {
+        const startOptions = () =>
+            (crashReporter.start as ReturnType<typeof vi.fn>).mock.calls[0][0];
+        beforeEach(() => {
+            const root = mkdtempSync(join(tmpdir(), 'bugsplat-init-'));
+            vi.mocked(app.getPath).mockImplementation((name) => join(root, name));
+            vi.mocked(app.setPath).mockClear();
+        });
+        afterEach(() => vi.mocked(app.getPath).mockImplementation(() => '/tmp/fake'));
+
+        it('handles native crashes exactly as without replay and breadcrumbs by default', () => {
+            const client = init({ database: 'fred', main: quiet, logger: null });
+            // The options main's crashReporter.start() gets: Crashpad uploads every dump itself,
+            // from its usual folder, at once, and no dump names a run.
+            expect(startOptions()).toEqual({
+                submitURL: 'https://fred.bugsplat.com/post/electron/v2/crash.php',
+                productName: 'FakeApp',
+                uploadToServer: true,
+                ignoreSystemCrashHandler: true,
+                rateLimit: false,
+                compress: true,
+                extra: {},
+                globalExtra: {
+                    product: 'FakeApp',
+                    version: '1.2.3',
+                    'bugsplat.sdk': expect.stringMatching(/^@bugsplat\/electron\//),
+                },
+            });
+            expect(app.setPath).not.toHaveBeenCalled();
+            expect(client.nativeUploader).toBeNull();
+            expect(client.dumpsCarryBreadcrumbs).toBe(false);
+            expect(client.dumpsCarryReplay).toBe(false);
+            // No run directory either: nothing is kept on disk for a later launch.
+            expect(client.runs).toBeNull();
+            expect(client.breadcrumbs?.enabled).toBe(false);
+        });
+
+        it('leaves Crashpad uploading, and creates no uploader, with replay and breadcrumbs off', () => {
+            const client = init({
+                database: 'fred',
+                breadcrumbs: false,
+                main: quiet,
+                logger: null,
+            });
+            expect(startOptions().uploadToServer).toBe(true);
+            expect(app.setPath).not.toHaveBeenCalled();
+            expect(client.nativeUploader).toBeNull();
+        });
+
+        it('uploads nothing when native.uploadToServer is false', () => {
+            const client = init({
+                database: 'fred',
+                replay: true,
+                native: { uploadToServer: false },
+                main: quiet,
+                logger: null,
+            });
+            expect(startOptions().uploadToServer).toBe(false);
+            expect(client.nativeUploader).toBeNull();
+        });
+
+        it('keeps dumps in a database of its own and uploads them itself when replay is on', () => {
+            const client = init({
+                database: 'fred',
+                replay: true,
+                main: quiet,
+                logger: null,
+            });
+            expect(startOptions().uploadToServer).toBe(false);
+            expect(startOptions().submitURL).toBe(
+                'https://fred.bugsplat.com/post/electron/v2/crash.php',
+            );
+            expect(app.setPath).toHaveBeenCalledWith(
+                'crashDumps',
+                expect.stringMatching(/crashDumps[\\/]bugsplat-replay$/),
+            );
+            expect(client.nativeUploader).not.toBeNull();
+            // Every process's dumps name the run, so each is sent with its own run's recording.
+            expect(startOptions().globalExtra?.['bugsplat.run']).toBe(client.runs?.runId);
+            // And the main process, so a dump of it is known where Electron names no type.
+            expect(startOptions().globalExtra?.['bugsplat.main']).toBe(String(process.pid));
+        });
+
+        it('names no run in the crash keys when Crashpad uploads', () => {
+            init({ database: 'fred', breadcrumbs: false, main: quiet, logger: null });
+            expect(startOptions().globalExtra).not.toHaveProperty('bugsplat.run');
+            expect(startOptions().globalExtra).not.toHaveProperty('bugsplat.main');
+        });
+
+        it('uploads dumps itself with breadcrumbs alone', () => {
+            const client = init({
+                database: 'fred',
+                breadcrumbs: true,
+                main: quiet,
+                logger: null,
+            });
+            expect(startOptions().uploadToServer).toBe(false);
+            expect(client.nativeUploader).not.toBeNull();
+            expect(client.dumpsCarryBreadcrumbs).toBe(true);
+            expect(client.dumpsCarryReplay).toBe(false);
+        });
+    });
+
+    describe('breadcrumbs', () => {
+        beforeEach(() => {
+            const root = mkdtempSync(join(tmpdir(), 'bugsplat-init-'));
+            vi.mocked(app.getPath).mockImplementation((name) => join(root, name));
+        });
+        afterEach(() => vi.mocked(app.getPath).mockImplementation(() => '/tmp/fake'));
+
+        it('keeps breadcrumbs left before init and attaches them with replay off', async () => {
+            addBreadcrumb('Starting up', { category: 'lifecycle' });
+            const fetchImpl = vi.fn(async () => new Response('{}', { status: 500 }));
+            const client = init({
+                database: 'fred',
+                breadcrumbs: true,
+                main: quiet,
+                logger: null,
+                transport: fetchImpl as never,
+            });
+            client.addBreadcrumb('Signed in');
+            await client.post(new Error('x'));
+            const body = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1]
+                .body as FormData;
+            const file = body.get(BREADCRUMBS_FILE) as Blob;
+            expect(
+                readBsb(new Uint8Array(await file.arrayBuffer()))?.entries.map((e) => e.message),
+            ).toEqual(['Starting up', 'Signed in']);
+        });
+
+        it('is off by default: addBreadcrumb() does nothing and reports carry none', async () => {
+            addBreadcrumb('Starting up');
+            const fetchImpl = vi.fn(async () => new Response('{}', { status: 500 }));
+            const client = init({
+                database: 'fred',
+                main: quiet,
+                logger: null,
+                transport: fetchImpl as never,
+            });
+            client.addBreadcrumb('Signed in');
+            addBreadcrumb('Opened settings');
+            expect(client.breadcrumbs?.attachments()).toEqual([]);
+            await client.post(new Error('x'));
+            const body = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1]
+                .body as FormData;
+            expect(body.get(BREADCRUMBS_FILE)).toBeNull();
+        });
+
+        it('keeps nothing when turned off', async () => {
+            addBreadcrumb('Starting up');
+            const client = init({
+                database: 'fred',
+                breadcrumbs: false,
+                main: quiet,
+                logger: null,
+            });
+            client.addBreadcrumb('Signed in');
+            expect(client.breadcrumbs?.attachments()).toEqual([]);
+        });
     });
 
     it('re-issues crash keys once the app is ready', async () => {

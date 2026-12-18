@@ -13,6 +13,8 @@ export interface CapturedFile {
     /** First bytes of the file (e.g. `MDMP` for minidumps). */
     magic: string;
     text?: string;
+    /** The whole file, for replay recordings (`.bsr`), breadcrumbs (`.bsb`) and minidumps. */
+    data?: Buffer;
 }
 
 export interface CapturedRequest {
@@ -53,8 +55,11 @@ async function parseMultipart(
         }
         const head = Buffer.from(await value.slice(0, 4).arrayBuffer()).toString('latin1');
         const file: CapturedFile = { name: value.name, size: value.size, magic: head };
-        if (value.size < 64 * 1024 && !value.type.includes('octet')) {
+        if (value.size < 64 * 1024 && (!value.type.includes('octet') || /\.json$/.test(name))) {
             file.text = await value.text();
+        }
+        if (name.endsWith('.bsr') || name.endsWith('.bsb') || name === 'upload_file_minidump') {
+            file.data = Buffer.from(await value.arrayBuffer());
         }
         files[name] = file;
     }

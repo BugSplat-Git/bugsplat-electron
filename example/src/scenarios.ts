@@ -5,7 +5,7 @@
 import { app, Menu, utilityProcess, type BrowserWindow } from 'electron';
 import { existsSync } from 'node:fs';
 import * as path from 'node:path';
-import type { BugSplatElectron } from '@bugsplat/electron';
+import { addBreadcrumb, type BugSplatElectron } from '@bugsplat/electron';
 import {
     loadUserSettings,
     spinMainThread,
@@ -49,6 +49,10 @@ export function isScenario(name: string): name is ScenarioName {
     );
 }
 
+function isMainScenario(name: ScenarioName): boolean {
+    return (MAIN_SCENARIOS as readonly string[]).includes(name);
+}
+
 export interface ScenarioContext {
     bugsplat: BugSplatElectron;
     window: BrowserWindow | null;
@@ -58,6 +62,9 @@ export interface ScenarioContext {
 
 export async function runScenario(name: ScenarioName, ctx: ScenarioContext): Promise<string> {
     ctx.log(`running scenario: ${name}`);
+    if (isMainScenario(name)) {
+        addBreadcrumb('Demo started', { category: 'ui', data: { scenario: name } });
+    }
     switch (name) {
         case 'main-throw':
             setTimeout(() => uncaughtException('main-throw'), 10);
@@ -85,7 +92,9 @@ export async function runScenario(name: ScenarioName, ctx: ScenarioContext): Pro
             }
         }
         case 'main-crash':
-            setTimeout(() => process.crash(), 10);
+            console.warn('Crashing the main process on purpose');
+            // Late enough for the session recording to have its first snapshot on disk.
+            setTimeout(() => process.crash(), 500);
             return 'crashing the main process natively';
         case 'utility-crash': {
             const child = utilityProcess.fork(path.join(ctx.distDir, 'utility-crasher.js'), [], {
@@ -144,15 +153,18 @@ export async function runScenario(name: ScenarioName, ctx: ScenarioContext): Pro
  * spinning renderer with no input never fires `unresponsive`. Keep poking it with mouse moves.
  */
 function armHangMonitor(window: BrowserWindow): void {
-    // Chromium only runs the hung-renderer monitor for visible widgets: make sure the window
-    // is on screen (an app launched from a test runner can end up behind other windows).
-    try {
-        window.setAlwaysOnTop(true);
-        window.show();
-        window.moveTop();
-        window.focus();
-    } catch {
-        // best effort
+    // Bring a shown window to the front so the hang is visible to whoever is watching. The e2e
+    // runs keep it hidden (BUGSPLAT_HIDDEN): the input below still reaches it and Chromium still
+    // reports it unresponsive there.
+    if (process.env.BUGSPLAT_HIDDEN !== '1') {
+        try {
+            window.setAlwaysOnTop(true);
+            window.show();
+            window.moveTop();
+            window.focus();
+        } catch {
+            // best effort
+        }
     }
     window.webContents.once('unresponsive', () => console.log('[example] renderer unresponsive'));
     const timer = setInterval(() => {
