@@ -24,6 +24,7 @@ import {
 import { installReplay, replayDirectoryOf } from './replay';
 import { createFetch } from './transport';
 import { RunRegistry } from './runs';
+import { sessionNowMs } from './clock';
 
 /** Setup steps run by `init()` after the native reporter and main-process handlers. */
 export function defaultSteps(): InitStep[] {
@@ -176,13 +177,12 @@ export function defaultSteps(): InitStep[] {
                     rateLimit: options.native.rateLimit,
                     fetch: createFetch(options.transport),
                     logger,
-                    currentAttachments: async (dump) => [
+                    currentAttachments: async (untilSessionMs) => [
                         ...(replay ? await replay.attachments() : []),
                         // Only what happened by the crash, not while the dump settled.
-                        ...(breadcrumbs?.attachments(
-                            dump.mtimeMs + NATIVE_UPLOAD_LIMITS.settleMs,
-                        ) ?? []),
+                        ...(breadcrumbs?.attachments(untilSessionMs) ?? []),
                     ],
+                    sessionNow: sessionNowMs,
                     carries: { replay: !!replay, breadcrumbs: !!breadcrumbs },
                     runId: runs.runId,
                     isRunLive: (runId) => runs.isLive(runId),

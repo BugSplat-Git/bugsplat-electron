@@ -207,11 +207,12 @@ describe('BreadcrumbRecorder', () => {
     });
 
     it('gives a dump only the entries up to its time, a later repeat counted once', () => {
+        // The wall clock is five seconds ahead: the time given is on the session clock.
         const { crumbs, configure, tick, base } = recorder({}, undefined, () => 5_000);
         configure();
         crumbs.add('before');
         crumbs.add('repeated');
-        const crashedAt = base + 500 + 5_000; // on the wall clock
+        const crashedAt = base + 500;
         tick(1000);
         crumbs.add('repeated');
         tick(1000);
@@ -344,25 +345,39 @@ describe('BreadcrumbRecorder', () => {
         ).toEqual([]);
     });
 
-    it('keeps what followed a dump out after a later clock change', async () => {
+    it('takes a time the wall clock showed twice for the later one', async () => {
         const root = mkdtempSync(join(tmpdir(), 'bugsplat-breadcrumbs-'));
         const directory = join(root, 'breadcrumbs');
         let wallOffset = 0;
         const { crumbs, configure, tick } = recorder({}, directory, () => wallOffset);
         configure();
-        crumbs.add('before the crash');
-        await crumbs.flush();
-        const crashedAt = read(crumbs.attachments()).entries[0].timeMs + 500;
-        tick(5000);
-        // The run went on, then the wall clock was set back an hour.
+        crumbs.add('an hour and a half before the crash');
+        tick(3_600_000);
+        // The wall clock is set back an hour, and the run goes on for half an hour.
         wallOffset = -3_600_000;
-        crumbs.add('after the crash');
+        crumbs.add('after the clock change');
+        tick(1_800_000);
+        crumbs.add('just before the crash');
         await crumbs.flush();
+        // By the wall clock the dump was written half an hour into the run. The run kept no
+        // time for it, so it was written as the run ended: nothing that led up to it is lost.
+        const lastTime = read(crumbs.attachments()).entries[2].timeMs;
+        const dumpWrittenAt = lastTime + wallOffset + 500;
         expect(
-            read(await readBreadcrumbDirectory(directory, { until: crashedAt })).entries.map(
+            read(await readBreadcrumbDirectory(directory, { until: dumpWrittenAt })).entries.map(
                 (e) => e.message,
             ),
-        ).toEqual(['before the crash']);
+        ).toEqual([
+            'an hour and a half before the crash',
+            'after the clock change',
+            'just before the crash',
+        ]);
+        // A time its run kept for a dump is on the session clock, and is taken as it is.
+        expect(
+            read(
+                await readBreadcrumbDirectory(directory, { untilSessionMs: lastTime - 1 }),
+            ).entries.map((e) => e.message),
+        ).toEqual(['an hour and a half before the crash', 'after the clock change']);
     });
 
     it('keeps a repeated entry as it was at the cutoff', async () => {

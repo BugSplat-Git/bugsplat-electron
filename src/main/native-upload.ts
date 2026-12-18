@@ -11,7 +11,7 @@ import {
     readBreadcrumbDirectory,
 } from './breadcrumb-journal';
 import { readMinidumpUploadInfo } from './minidump';
-import { RUN_CRASH_KEY } from './native';
+import { MAIN_CRASH_KEY, RUN_CRASH_KEY } from './native';
 import type { FetchLike } from './options';
 import { REPLAY_FILE, readReplayDirectory } from './replay-ring';
 import { isRunId } from './runs';
@@ -37,6 +37,11 @@ export const NATIVE_UPLOAD_LIMITS = {
      * recording, and the screenshots no longer show the crash.
      */
     recordingSlackMs: 5_000,
+    /**
+     * Dumps of this run whose files are held in memory because they couldn't be kept on disk
+     * yet. A dump past this waits for a later launch, which reads its run's directory.
+     */
+    heldSnapshots: 2,
     /** With `rateLimit`, as Crashpad does: no upload within this long of the last attempt. */
     rateLimitIntervalMs: 60 * 60 * 1000,
     /** Wait after the app is ready before sending dumps from earlier runs. */
@@ -60,6 +65,11 @@ export interface Dump {
     mtimeMs: number;
     /** Crashpad's `process_type` (`browser` for the main process), once the dump was read. */
     processType?: string;
+    /**
+     * When it was written, on its run's session clock: kept by the run for a dump it saw and
+     * couldn't keep the files of, so a later launch doesn't go by the wall clock.
+     */
+    untilSessionMs?: number;
 }
 
 interface ReportState {
@@ -86,9 +96,11 @@ export interface NativeUploaderDeps {
     logger: Logger;
     /**
      * The files a dump this run wrote carries: the recording as it is now, and the breadcrumbs
-     * up to the dump.
+     * up to `untilSessionMs`, when the dump was written on the session clock.
      */
-    currentAttachments: (dump: Dump) => Promise<BugSplatAttachment[]>;
+    currentAttachments: (untilSessionMs: number) => Promise<BugSplatAttachment[]>;
+    /** The session clock, which screenshots and breadcrumbs are stamped with. */
+    sessionNow: () => number;
     /** This run's id, which the dumps it writes carry in the `bugsplat.run` crash key. */
     runId: string;
     /** Whether another run is still going: its dumps are left to it. */
@@ -314,16 +326,19 @@ export async function readRunAttachments(
     runId: string,
     dump: Dump,
 ): Promise<BugSplatAttachment[]> {
-    const until =
-        dump.processType === 'browser' ? undefined : dump.mtimeMs + NATIVE_UPLOAD_LIMITS.settleMs;
+    const main = dump.processType === 'browser';
+    const until = main ? undefined : dump.mtimeMs + NATIVE_UPLOAD_LIMITS.settleMs;
+    // The time the run kept for the dump is on its session clock already.
+    const kept = main ? undefined : dump.untilSessionMs;
     // Screenshots are stamped on the run's session clock. Its journal, when it kept one, says
     // what the wall clock read then; without one the two clocks are taken to agree.
     const untilSessionMs =
-        until === undefined || !directories.replay
+        kept ??
+        (until === undefined || !directories.replay
             ? undefined
             : directories.breadcrumbs
               ? await journalSessionTime(directories.breadcrumbs, until, true)
-              : until;
+              : until);
     return [
         ...(directories.replay
             ? await readReplayDirectory(directories.replay, {
@@ -337,7 +352,7 @@ export async function readRunAttachments(
             : []),
         ...(directories.breadcrumbs
             ? await readBreadcrumbDirectory(directories.breadcrumbs, {
-                  until,
+                  ...(kept === undefined ? { until } : { untilSessionMs: kept }),
                   throwOnReadError: true,
               })
             : []),
@@ -363,6 +378,11 @@ export class NativeUploader {
     private readonly goneDumps = new Set<string>();
     /** Dumps of this run held back because their files couldn't be kept: the run stays. */
     private readonly withheld = new Set<string>();
+    /**
+     * What each of those carried when the run first saw it, held until it is kept: a later pass
+     * keeps that, never what the run has recorded since. `null` for one past `heldSnapshots`.
+     */
+    private readonly held = new Map<string, BugSplatAttachment[] | null>();
     /** Entries pruned this run: never brought back from another instance's copy. */
     private readonly pruned = new Set<string>();
     private chain: Promise<unknown> = Promise.resolve();
@@ -575,7 +595,11 @@ export class NativeUploader {
             runId = info?.parameters[RUN_CRASH_KEY] ?? null;
             if (info) {
                 this.runIds.set(dump.id, runId);
-                const type = info.parameters.process_type ?? info.parameters.ptype;
+                // Where Electron names no type, the SDK's own key still tells a main-process dump.
+                const type =
+                    info.parameters.process_type ??
+                    info.parameters.ptype ??
+                    (info.parameters[MAIN_CRASH_KEY] === undefined ? undefined : 'browser');
                 if (type !== undefined) {
                     this.processTypes.set(dump.id, type);
                 }
@@ -654,7 +678,10 @@ export class NativeUploader {
                     }
                     let recording: BugSplatAttachment[];
                     try {
-                        recording = await this.deps.runAttachments(runId, dump);
+                        recording = await this.deps.runAttachments(runId, {
+                            ...dump,
+                            untilSessionMs: await this.keptCutoff(dump.id),
+                        });
                     } catch (error) {
                         complete = false;
                         this.deps.logger.warn(
@@ -676,7 +703,8 @@ export class NativeUploader {
 
     /**
      * Save the recording as it is now for each dump in the batch, before any of them waits
-     * behind an upload while later activity replaces it.
+     * behind an upload while later activity replaces it. The files are taken once per dump:
+     * when they can't be kept, a later pass keeps the same ones, not what the run recorded since.
      */
     private async keepCurrentReplay(dumps: readonly Dump[]): Promise<Set<string>> {
         const failed = new Set<string>();
@@ -688,15 +716,77 @@ export class NativeUploader {
                 }
             }
             for (const dump of fresh) {
-                const recording = await this.deps
-                    .currentAttachments(dump)
-                    .catch(() => [] as BugSplatAttachment[]);
-                if (!(await this.keepReplay(dump.id, recording))) {
-                    failed.add(dump.id);
+                const held = this.held.get(dump.id);
+                if (held !== undefined) {
+                    // Seen on an earlier pass: the files held for it, or (too many to hold)
+                    // none, and a later launch reads the run's directory.
+                    if (held && (await this.keepReplay(dump.id, held))) {
+                        this.held.delete(dump.id);
+                    } else {
+                        failed.add(dump.id);
+                    }
+                    continue;
                 }
+                // When the dump was written, on the session clock: now, less its age. Worked
+                // out this once, so a later change of the wall clock can't move it.
+                const untilSessionMs =
+                    this.deps.sessionNow() -
+                    Math.max(0, this.now() - dump.mtimeMs - NATIVE_UPLOAD_LIMITS.settleMs);
+                const recording = await this.deps
+                    .currentAttachments(untilSessionMs)
+                    .catch(() => [] as BugSplatAttachment[]);
+                if (await this.keepReplay(dump.id, recording)) {
+                    continue;
+                }
+                failed.add(dump.id);
+                const holding = [...this.held.values()].filter(Boolean).length;
+                this.held.set(
+                    dump.id,
+                    holding < NATIVE_UPLOAD_LIMITS.heldSnapshots ? recording : null,
+                );
+                await this.keepCutoff(dump.id, untilSessionMs);
             }
         });
         return failed;
+    }
+
+    /** Where runs keep the time of a dump whose files they couldn't keep. */
+    private get cutoffRoot(): string {
+        return join(dirname(this.deps.statePath), 'native-upload-cutoffs');
+    }
+
+    private cutoffPath(id: string): string {
+        return join(this.cutoffRoot, id);
+    }
+
+    /**
+     * Keep when a dump of this run was written, on the session clock, for a later launch: if
+     * the run ends before the dump's files are kept, that launch reads them from the run's
+     * directory up to this time, whatever the wall clock did in between.
+     */
+    private async keepCutoff(id: string, untilSessionMs: number): Promise<void> {
+        try {
+            await fs.mkdir(this.cutoffRoot, { recursive: true, mode: 0o700 });
+            await fs.writeFile(this.cutoffPath(id), String(untilSessionMs), { mode: 0o600 });
+        } catch (error) {
+            // A later launch then goes by the dump's file time.
+            this.deps.logger.warn(`cannot keep the time of crash dump ${id}`, error);
+        }
+    }
+
+    /** The time its run kept for a dump, if any. Rejects when it is there and can't be read. */
+    private async keptCutoff(id: string): Promise<number | undefined> {
+        let text: string;
+        try {
+            text = await fs.readFile(this.cutoffPath(id), 'utf8');
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+                return undefined;
+            }
+            throw error;
+        }
+        const untilSessionMs = Number(text);
+        return text.trim() && Number.isFinite(untilSessionMs) ? untilSessionMs : undefined;
     }
 
     /**
@@ -803,10 +893,12 @@ export class NativeUploader {
         return recording;
     }
 
+    /** Remove what was kept for a dump: its files, and the time its run kept for it. */
     private async dropReplay(id: string): Promise<void> {
         await fs
             .rm(this.replayDirectory(id), { recursive: true, force: true })
             .catch(() => undefined);
+        await fs.rm(this.cutoffPath(id), { force: true }).catch(() => undefined);
     }
 
     private enqueue(dump: Dump): Promise<boolean> {
@@ -1073,7 +1165,10 @@ export class NativeUploader {
                 await fs.rm(path, { recursive: true, force: true }).catch(() => undefined);
             }
         }
-        const kept = await fs.readdir(this.replayRoot).catch(() => [] as string[]);
+        const kept = new Set([
+            ...(await fs.readdir(this.replayRoot).catch(() => [] as string[])),
+            ...(await fs.readdir(this.cutoffRoot).catch(() => [] as string[])),
+        ]);
         for (const id of kept) {
             const report = this.state.reports[id];
             if (

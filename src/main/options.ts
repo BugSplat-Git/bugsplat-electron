@@ -130,9 +130,12 @@ export type TrustSender = (event: IpcMainInvokeEvent | IpcMainEvent) => boolean;
 
 /** Experimental: these options and the file format may change in a minor release. */
 export interface ReplayOptions {
-    /** Milliseconds between screenshots. Default 1000 (one a second), at least 100. */
+    /** Milliseconds between screenshots. Default 1000 (one a second), from 100 to 60,000. */
     intervalMs?: number;
-    /** Screenshots kept: the newest replace the oldest. Default 20, at most 120. */
+    /**
+     * Screenshots kept: the newest replace the oldest. Default 20, at most 120. Fewer when
+     * `slotCapacityKB` is large, as the recording is at most 16 MiB (15 screenshots at 1024 KB).
+     */
     frameCount?: number;
     /** Space for one JPEG, in KB. Default 96 (4 to 1024). A larger frame is re-encoded smaller or skipped. */
     slotCapacityKB?: number;

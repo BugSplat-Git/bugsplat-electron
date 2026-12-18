@@ -468,6 +468,8 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         const crash = await crashpad.waitFor();
         expectDumpWithRecording(crash);
         expectProcessType(crash, 'renderer');
+        // The SDK's key for the main process's dumps is in no other process's.
+        expect(crash.fields).not.toHaveProperty('bugsplat.main');
         expect(crash.fields.page).toBe('index');
         await js.expectNone();
         const state = join(running.userData, 'bugsplat', 'native-uploads.json');
@@ -491,6 +493,8 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         const crash = await crashpad.waitFor(undefined, 30_000);
         expectDumpWithRecording(crash);
         expectProcessType(crash, 'browser');
+        // Where Electron names no process type, this key tells the SDK the dump is main's.
+        expect(crash.fields['bugsplat.main']).toBe('1');
         expect(crash.files[REPLAY_FILE]?.data?.equals(crashedRecording)).toBe(true);
     }, 90_000);
 

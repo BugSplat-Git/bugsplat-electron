@@ -16,6 +16,12 @@ export const ELECTRON_ENDPOINT_PATH = '/post/electron/v2/crash.php';
 /** The run that wrote a dump, so the SDK sends it with that run's recording. */
 export const RUN_CRASH_KEY = 'bugsplat.run';
 
+/**
+ * Set in the main process's dumps only, so the SDK can tell them where Electron names no
+ * process type (its Linux builds before 42).
+ */
+export const MAIN_CRASH_KEY = 'bugsplat.main';
+
 /** Crash keys the SDK owns; user-supplied `extra`/`globalExtra` may not set them. */
 const SDK_OWNED_KEYS = new Set([...RESERVED_KEYS, 'bugsplat.sdk']);
 
@@ -77,7 +83,11 @@ export function buildCrashReporterOptions(
         ignoreSystemCrashHandler: native.ignoreSystemCrashHandler,
         rateLimit: native.rateLimit,
         compress: native.compress,
-        extra: sanitizeUserExtras(native.extra, 'extra', logger),
+        extra: {
+            ...sanitizeUserExtras(native.extra, 'extra', logger),
+            // `extra` reaches the main process's dumps and no other's.
+            ...(context.runId ? { [MAIN_CRASH_KEY]: '1' } : {}),
+        },
         globalExtra: {
             ...sanitizeUserExtras(native.globalExtra, 'globalExtra', logger),
             product: context.application,

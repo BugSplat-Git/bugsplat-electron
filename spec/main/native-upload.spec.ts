@@ -36,7 +36,7 @@ import { readBsb } from '../helpers/bsb-read';
 
 const messagesOf = (latin1: string) =>
     readBsb(Buffer.from(latin1, 'latin1'))?.entries.map((entry) => entry.message);
-import { RUN_CRASH_KEY } from '../../src/main/native';
+import { MAIN_CRASH_KEY, RUN_CRASH_KEY } from '../../src/main/native';
 import { REPLAY_FILE, ReplayRing } from '../../src/main/replay-ring';
 import { buildMinidump } from '../helpers/minidump';
 
@@ -125,6 +125,8 @@ function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: bool
     const journalDirectory = (runId: string) => join(root, 'runs', runId, 'breadcrumbs');
     const statePath = join(root, 'native-uploads.json');
     let now = NOW;
+    /** How far the wall clock (`now`) has been moved since the session clock started. */
+    let wallShift = 0;
     const posted: Posted[] = [];
     const responses: Array<number | Error> = [];
     const fetch = vi.fn(async (url: string, init: RequestInit) => {
@@ -157,7 +159,7 @@ function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: bool
         return new Response('ok', { status: next });
     });
     const logger = { log: vi.fn(), warn: vi.fn(), error: vi.fn() };
-    const currentAttachments = vi.fn(async () => [
+    const currentAttachments = vi.fn(async (_untilSessionMs: number) => [
         { filename: REPLAY_FILE, data: new TextEncoder().encode('{"current":true}') },
     ]);
     /** A dump written by `run` (by default the earlier run; null: one that names no run). */
@@ -165,13 +167,19 @@ function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: bool
         n: number,
         ageMs: number,
         directory = 'completed',
-        extra = {},
+        extra: Record<string, string | undefined> = {},
         run: string | null = earlier,
     ) => {
         mkdirSync(join(database, directory), { recursive: true });
         const path = join(database, directory, `${uuid(n)}.dmp`);
         const keys: Record<string, string> = run ? { [RUN_CRASH_KEY]: run } : {};
-        writeFileSync(path, buildMinidump({ process: { ...parameters, ...keys, ...extra } }));
+        // A key given as undefined is left out of the dump.
+        const process = Object.fromEntries(
+            Object.entries({ ...parameters, ...keys, ...extra }).filter(
+                (pair): pair is [string, string] => pair[1] !== undefined,
+            ),
+        );
+        writeFileSync(path, buildMinidump({ process }));
         const at = (now - ageMs) / 1000;
         utimesSync(path, at, at);
         return path;
@@ -194,6 +202,7 @@ function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: bool
             fetch: fetch as never,
             logger,
             currentAttachments,
+            sessionNow: () => now - wallShift,
             runId,
             isRunLive: (id) => id === runId || live.has(id),
             runAttachments: (id, dump) =>
@@ -228,6 +237,12 @@ function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: bool
         earlier,
         live,
         advance: (ms: number) => (now += ms),
+        /** Set the wall clock forward (or, negative, back); the session clock goes on as it was. */
+        shiftWall: (ms: number) => {
+            wallShift += ms;
+            now += ms;
+        },
+        sessionNow: () => now - wallShift,
         /** The recording the earlier run left, as the posted form carries it. */
         previous: () => previousRecording(earlier).toString('latin1'),
     };
@@ -399,6 +414,23 @@ describe('NativeUploader', () => {
         test.writeRun(test.earlier, NOW - 60_000);
         await test.uploader().uploadEarlierDumps();
         expect(REPLAY_FILE in test.posted[0].files).toBe(true);
+    });
+
+    it("knows a main-process dump by the SDK's key where Electron names no process type", async () => {
+        // Electron's Linux builds before 42 name no process type in a dump. The run's newest
+        // screenshot is a minute after the dump by the wall clock, which was set back.
+        const test = setup();
+        test.addDump(1, 120_000, 'completed', { process_type: undefined, [MAIN_CRASH_KEY]: '1' });
+        test.writeRun(test.earlier, NOW - 60_000);
+        await test.uploader().uploadEarlierDumps();
+        expect(REPLAY_FILE in test.posted[0].files).toBe(true);
+
+        // Without the key it is a child process's, and the run went on recording after it.
+        const child = setup();
+        child.addDump(1, 120_000, 'completed', { process_type: undefined });
+        child.writeRun(child.earlier, NOW - 60_000);
+        await child.uploader().uploadEarlierDumps();
+        expect(Object.keys(child.posted[0].files)).toEqual(['upload_file_minidump']);
     });
 
     it("goes by the run's session clock for a child process's recording after a clock change", async () => {
@@ -1285,6 +1317,128 @@ describe('NativeUploader', () => {
             chmodSync(path, 0o644);
         }
         expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+    });
+
+    it("takes the files of this run's dump once, up to when it was written on the session clock", async () => {
+        const test = setup();
+        const uploader = test.uploader();
+        const scan = () =>
+            (uploader as unknown as { uploadNewDumps(): Promise<void> }).uploadNewDumps();
+        const recorded = (text: string) => [
+            { filename: REPLAY_FILE, data: new TextEncoder().encode(text) },
+        ];
+        test.currentAttachments
+            .mockResolvedValueOnce(recorded('at the crash'))
+            .mockResolvedValue(recorded('a minute later'));
+        // The wall clock was set forward an hour before the crash: the session clock wasn't.
+        test.shiftWall(3_600_000);
+        test.advance(10_000);
+        test.addDump(2, 2_000, 'completed', {}, test.mine);
+        // Where files are staged is taken by a file: nothing can be kept.
+        writeFileSync(join(test.root, 'native-upload-replays.tmp'), '');
+        await scan();
+        expect(test.posted).toHaveLength(0);
+        // Written two seconds ago, less the second a dump is given to settle.
+        expect(test.currentAttachments).toHaveBeenCalledWith(test.sessionNow() - 1_000);
+
+        // The run goes on recording. A later pass keeps what the dump had, not what there is now.
+        rmSync(join(test.root, 'native-upload-replays.tmp'));
+        test.advance(60_000);
+        await scan();
+        expect(test.currentAttachments).toHaveBeenCalledTimes(1);
+        expect(test.posted[0].files[REPLAY_FILE]).toBe('at the crash');
+    });
+
+    it(`holds the files of ${NATIVE_UPLOAD_LIMITS.heldSnapshots} dumps it could not keep, and leaves the next to a later launch`, async () => {
+        const test = setup();
+        const uploader = test.uploader();
+        const scan = () =>
+            (uploader as unknown as { uploadNewDumps(): Promise<void> }).uploadNewDumps();
+        const count = NATIVE_UPLOAD_LIMITS.heldSnapshots + 1;
+        test.advance(10_000);
+        for (let n = 1; n <= count; n++) {
+            test.addDump(n, 2_000 + n, 'completed', {}, test.mine);
+        }
+        writeFileSync(join(test.root, 'native-upload-replays.tmp'), '');
+        await scan();
+        expect(test.currentAttachments).toHaveBeenCalledTimes(count);
+        rmSync(join(test.root, 'native-upload-replays.tmp'));
+        await scan();
+        // The last one seen has no files held, so it stays for a launch that reads the run's.
+        expect(test.currentAttachments).toHaveBeenCalledTimes(count);
+        expect(test.posted).toHaveLength(NATIVE_UPLOAD_LIMITS.heldSnapshots);
+        expect(uploader.preserving).toBe(true);
+    });
+
+    it('goes by the time its run kept for a dump whose files that run could not keep', async () => {
+        const test = setup({ replay: false });
+        const crashed = test.uploader();
+        test.advance(10_000);
+        test.addDump(1, 2_000, 'completed', {}, test.mine);
+        const writtenAt = test.sessionNow() - 2_000;
+        writeFileSync(join(test.root, 'native-upload-replays.tmp'), '');
+        await (crashed as unknown as { uploadNewDumps(): Promise<void> }).uploadNewDumps();
+        const cutoff = join(test.root, 'native-upload-cutoffs', uuid(1));
+        expect(Number(readFileSync(cutoff, 'utf8'))).toBe(test.sessionNow() - 1_000);
+
+        // The run went on, and the wall clock was set back an hour: by the wall clock the dump
+        // was written both before 'after the crash' and, an hour on, after it.
+        const line = (seq: number, message: string, timeMs: number, clockOffsetMs: number) =>
+            JSON.stringify({
+                seq,
+                timeMs,
+                lastTimeMs: timeMs,
+                repeat: 1,
+                level: 'info',
+                category: 'ui',
+                message,
+                clockAtMs: timeMs,
+                clockOffsetMs,
+            });
+        const journal = test.journalDirectory(test.mine);
+        mkdirSync(journal, { recursive: true });
+        writeFileSync(
+            join(journal, 'breadcrumbs-0.ndjson'),
+            [
+                JSON.stringify({
+                    kind: 'header',
+                    format: 'bugsplat-breadcrumbs-journal',
+                    version: 1,
+                    generation: 0,
+                    sdkVersion: '1.2.3',
+                    sessionStartMs: NOW,
+                    clockAtMs: NOW,
+                    clockOffsetMs: 0,
+                }),
+                line(1, 'before the crash', writtenAt - 1_000, 0),
+                line(2, 'after the crash', writtenAt + 60_000, -3_600_000),
+                '',
+            ].join('\n'),
+        );
+
+        // A later launch, after that run is over, sends the dump with the run's breadcrumbs.
+        rmSync(join(test.root, 'native-upload-replays.tmp'));
+        test.advance(600_000);
+        expect(await test.uploader(randomUUID()).uploadEarlierDumps()).toBe(1);
+        expect(messagesOf(test.posted[0].files[BREADCRUMBS_FILE])).toEqual(['before the crash']);
+        // The time is dropped with the dump's final state.
+        expect(existsSync(cutoff)).toBe(false);
+
+        // With no time kept, a time the wall clock showed twice is taken for the later one.
+        const unseen = setup({ replay: false });
+        unseen.advance(610_000);
+        unseen.addDump(1, 602_000);
+        const earlierJournal = unseen.journalDirectory(unseen.earlier);
+        mkdirSync(earlierJournal, { recursive: true });
+        writeFileSync(
+            join(earlierJournal, 'breadcrumbs-0.ndjson'),
+            readFileSync(join(journal, 'breadcrumbs-0.ndjson'), 'utf8'),
+        );
+        expect(await unseen.uploader().uploadEarlierDumps()).toBe(1);
+        expect(messagesOf(unseen.posted[0].files[BREADCRUMBS_FILE])).toEqual([
+            'before the crash',
+            'after the crash',
+        ]);
     });
 
     it('never sends a dump of this run once it is older than maxAgeMs', async () => {

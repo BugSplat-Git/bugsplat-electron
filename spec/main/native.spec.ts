@@ -61,6 +61,21 @@ describe('buildCrashReporterOptions', () => {
         });
     });
 
+    it("marks the main process's dumps when the SDK uploads them", () => {
+        const options = buildCrashReporterOptions(
+            {
+                ...context,
+                runId: '3f0e2f0c-9d0a-4b6e-8a53-0d7c1a2b3c4d',
+                native: nativeOptions({ extra: { channel: 'beta', 'bugsplat.main': 'no' } }),
+            },
+            logger(),
+        );
+        // `extra` reaches the main process's dumps only; `globalExtra` every process's.
+        expect(options.extra).toEqual({ channel: 'beta', 'bugsplat.main': '1' });
+        expect(options.globalExtra).not.toHaveProperty('bugsplat.main');
+        expect(options.globalExtra?.['bugsplat.run']).toBe('3f0e2f0c-9d0a-4b6e-8a53-0d7c1a2b3c4d');
+    });
+
     it('honours overrides', () => {
         const options = buildCrashReporterOptions(
             {

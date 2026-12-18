@@ -274,7 +274,8 @@ function isEntry(value: unknown): value is BreadcrumbEntry {
 export interface ReadBreadcrumbsOptions {
     /**
      * Only entries that started by this wall-clock time (Unix ms), and nothing from a session
-     * that started after it. It is compared through the clock offset in effect at that time.
+     * that started after it. It is compared through the clock offset in effect at that time,
+     * the later one for a time the wall clock showed twice.
      */
     until?: number;
     /** As `until`, but already on the session clock the entries are stamped with. */
@@ -330,11 +331,17 @@ function clockReadings(files: readonly JournalFile[]): JournalClock[] {
 
 /**
  * A wall-clock time as session time, through the offset in effect when it was that time: the
- * first stretch between two readings it falls in on that stretch's offset. Otherwise (before
- * the first reading, or none) through the latest offset, or with the clocks taken to agree.
+ * stretch between two readings it falls in on that stretch's offset. Otherwise (before the
+ * first reading, or none) through the latest offset, or with the clocks taken to agree.
+ *
+ * Once the wall clock was set back it showed some times twice, and such a time falls in two
+ * stretches. It is taken for the later one. A run keeps the files, or failing that the time, of
+ * every dump it sees, so a dump this is asked for is one its run didn't get to: it was written
+ * as the run ended.
  */
 function toSessionTime(wallMs: number, readings: readonly JournalClock[]): number {
-    for (const [index, reading] of readings.entries()) {
+    for (let index = readings.length - 1; index >= 0; index--) {
+        const reading = readings[index];
         const sessionMs = wallMs - reading.clockOffsetMs;
         const next = readings[index + 1];
         if (sessionMs >= reading.clockAtMs && (!next || sessionMs < next.clockAtMs)) {

@@ -136,14 +136,14 @@ export class BreadcrumbRecorder {
     }
 
     /**
-     * `breadcrumbs.bsb`, or nothing when there are no entries. With `untilWallMs`
-     * (Unix ms, such as a dump's time), only entries that started by then, and a repeat folded
-     * past it counted once at its first occurrence.
+     * `breadcrumbs.bsb`, or nothing when there are no entries. With `until`, a time on the
+     * session clock the entries are stamped with (such as when a dump was written), only
+     * entries that started by then, and a repeat folded past it counted once at its first
+     * occurrence.
      */
-    attachments(untilWallMs?: number): BugSplatAttachment[] {
+    attachments(until?: number): BugSplatAttachment[] {
         let entries = this.entries();
-        if (untilWallMs !== undefined) {
-            const until = untilWallMs - (this.wallNow() - this.now());
+        if (until !== undefined) {
             entries = entries
                 .filter((entry) => entry.timeMs <= until)
                 .map((entry) =>
