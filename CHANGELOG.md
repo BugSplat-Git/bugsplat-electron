@@ -1,3 +1,10 @@
+# [1.4.0](https://github.com/BugSplat-Git/bugsplat-electron/compare/v1.3.1...v1.4.0) (2026-12-18)
+
+
+### Features
+
+* experimental replay and breadcrumbs, with native crash uploads that carry them ([#25](https://github.com/BugSplat-Git/bugsplat-electron/issues/25)) ([6a28583](https://github.com/BugSplat-Git/bugsplat-electron/commit/6a2858367cd5bc30f0dee3c6a736f9194208a1c6))
+
 ## [1.3.1](https://github.com/BugSplat-Git/bugsplat-electron/compare/v1.3.0...v1.3.1) (2026-12-04)
 
 
