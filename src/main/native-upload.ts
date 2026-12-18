@@ -14,6 +14,7 @@ import { readMinidumpUploadInfo } from './minidump';
 import { RUN_CRASH_KEY } from './native';
 import type { FetchLike } from './options';
 import { REPLAY_FILE, readReplayDirectory } from './replay-ring';
+import { isRunId } from './runs';
 
 export const NATIVE_UPLOAD_LIMITS = {
     /** Dumps from earlier runs sent per launch, newest first; the rest wait for the next launch. */
@@ -40,9 +41,12 @@ export const NATIVE_UPLOAD_LIMITS = {
     rateLimitIntervalMs: 60 * 60 * 1000,
     /** Wait after the app is ready before sending dumps from earlier runs. */
     startupDelayMs: 3_000,
-    /** A claim on a dump older than this was left by a process that died while sending it. */
+    /**
+     * A claim on a dump older than this was left by a process that died while sending it. Only
+     * for a claim whose run is over: one held by a run that is still going is never taken over.
+     */
     claimStaleMs: 10 * 60 * 1000,
-    /** A lock on the state file older than this was left by a process that died while saving. */
+    /** The same for the lock on the state file, left by a process that died while saving. */
     stateLockStaleMs: 10_000,
 } as const;
 
@@ -117,14 +121,29 @@ function running(pid: number): boolean {
     }
 }
 
-/** Whether the lock at `path` was left by a process that is gone, or longer than `staleMs` ago. */
-async function isStale(path: string, staleMs: number): Promise<boolean> {
+/** Who takes a lock: the run it is for, and how to tell whether a run is still going. */
+interface LockOwner {
+    runId: string;
+    isRunLive: (runId: string) => boolean;
+}
+
+/**
+ * Whether the lock at `path` can be taken over. Never while the run that took it is going,
+ * however long ago that was: a holder that only stalled goes on from where it was, and must
+ * find the lock still its own when it saves, sends or releases. Once that run is over, or for a
+ * lock that names no run: when its process is gone, or it was taken longer than `staleMs` ago.
+ */
+async function isStale(path: string, staleMs: number, owner: LockOwner): Promise<boolean> {
     const stat = await fs.stat(path).catch(() => null);
     if (!stat) {
         return true;
     }
-    const owner = Number((await fs.readFile(path, 'utf8').catch(() => '')).split(' ')[0]);
-    const alive = !Number.isInteger(owner) || owner <= 0 || running(owner);
+    const [pid, , run] = (await fs.readFile(path, 'utf8').catch(() => '')).split(' ');
+    if (isRunId(run) && owner.isRunLive(run)) {
+        return false;
+    }
+    const holder = Number(pid);
+    const alive = !Number.isInteger(holder) || holder <= 0 || running(holder);
     return !alive || Date.now() - stat.mtimeMs >= staleMs;
 }
 
@@ -153,37 +172,38 @@ type Lock = (() => Promise<void>) & { held: () => Promise<boolean> };
 
 /**
  * Create `path` exclusively, so only one process (another instance of the app may share the
- * crash database) holds it. One left by a process that is gone, or longer than `staleMs` ago,
- * is taken over, after `displace` is called with what that lock held. Resolves a function that
- * releases it, or null when someone else holds it.
+ * crash database) holds it. One that `isStale()` is taken over, after `displace` is called with
+ * what that lock held. Resolves a function that releases it, or null when someone else holds
+ * it.
  */
 async function tryLock(
     path: string,
     staleMs: number,
+    owner: LockOwner,
     displace?: (previous: string) => Promise<void>,
 ): Promise<Lock | null> {
     await fs.mkdir(dirname(path), { recursive: true });
-    const token = `${process.pid} ${randomUUID()}`;
+    const token = `${process.pid} ${randomUUID()} ${owner.runId}`;
     const release: Lock = Object.assign(() => removeOwn(path, token), {
         held: async () => (await fs.readFile(path, 'utf8').catch(() => null)) === token,
     });
     if (await create(path, token)) {
         return release;
     }
-    if (!(await isStale(path, staleMs))) {
+    if (!(await isStale(path, staleMs, owner))) {
         return null;
     }
     // One process at a time takes over a stale lock, and checks again first: another may
     // already have replaced it with a live one.
     const recovery = `${path}.recovery`;
     if (!(await create(recovery, token))) {
-        if (await isStale(recovery, RECOVERY_STALE_MS)) {
+        if (await isStale(recovery, RECOVERY_STALE_MS, owner)) {
             await fs.rm(recovery, { force: true }).catch(() => undefined);
         }
         return null;
     }
     try {
-        if (!(await isStale(path, staleMs))) {
+        if (!(await isStale(path, staleMs, owner))) {
             return null;
         }
         await displace?.(await fs.readFile(path, 'utf8').catch(() => ''));
@@ -805,6 +825,7 @@ export class NativeUploader {
         const release = await tryLock(
             join(dirname(this.deps.statePath), 'native-upload-claims', dump.id),
             NATIVE_UPLOAD_LIMITS.claimStaleMs,
+            this.deps,
         ).catch(() => null);
         if (!release) {
             return false;
@@ -1093,15 +1114,17 @@ export class NativeUploader {
     }
 
     /**
-     * The lock every instance takes to save the state. A holder that stalls past the lock's
-     * limit, as when the computer sleeps, is taken for gone and its lock is taken over. Its
-     * temporary file is removed first, so the state it merged before that can't go in place
-     * once another instance has saved: see `commit()`.
+     * The lock every instance takes to save the state. It is taken over only once its holder's
+     * run is over (see `isStale()`). A process can outlive its run for a moment, and a lock
+     * that names no run goes by its age, so the last holder's temporary file is removed first:
+     * the state it merged before that can't go in place once another instance has saved. See
+     * `commit()`.
      */
     private lockState(): Promise<Lock | null> {
         return tryLock(
             `${this.deps.statePath}.lock`,
             NATIVE_UPLOAD_LIMITS.stateLockStaleMs,
+            this.deps,
             async (previous) => {
                 const pid = Number(previous.split(' ')[0]);
                 if (Number.isInteger(pid) && pid > 0) {

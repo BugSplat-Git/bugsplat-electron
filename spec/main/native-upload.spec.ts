@@ -1065,6 +1065,53 @@ describe('NativeUploader', () => {
         expect(test.state()).toEqual(saved);
     });
 
+    /** A lock taken `agoMs` ago by a process that is running, for the run `holder`. */
+    const heldLock = (path: string, holder: string, agoMs: number) => {
+        mkdirSync(dirname(path), { recursive: true });
+        const token = `${process.pid} ${randomUUID()} ${holder}`;
+        writeFileSync(path, token);
+        const taken = (Date.now() - agoMs) / 1000;
+        utimesSync(path, taken, taken);
+        return token;
+    };
+
+    it('leaves a dump claimed by a run that is still going, however old the claim', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        const holder = randomUUID();
+        test.live.add(holder);
+        const claim = join(test.root, 'native-upload-claims', uuid(1));
+        const token = heldLock(claim, holder, NATIVE_UPLOAD_LIMITS.claimStaleMs + 60_000);
+        // The holder may only have stalled: taking its claim would send the dump twice, and
+        // its release would remove the claim of whoever took it.
+        expect(await test.uploader().uploadEarlierDumps()).toBe(0);
+        expect(test.fetch).not.toHaveBeenCalled();
+        expect(readFileSync(claim, 'utf8')).toBe(token);
+
+        // Once that run is over the claim goes by its age, as one that names no run does.
+        test.live.delete(holder);
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+    });
+
+    it('waits for a state lock held by a run that is still going, however old the lock', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        const holder = randomUUID();
+        test.live.add(holder);
+        const lock = join(test.root, 'native-uploads.json.lock');
+        const token = heldLock(lock, holder, NATIVE_UPLOAD_LIMITS.stateLockStaleMs + 60_000);
+        const sending = test.uploader().uploadEarlierDumps();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        // Nothing is sent before the attempt is recorded, and recording it waits for the lock.
+        expect(readFileSync(lock, 'utf8')).toBe(token);
+        expect(test.fetch).not.toHaveBeenCalled();
+
+        // The holder finishes its save and releases the lock.
+        rmSync(lock);
+        expect(await sending).toBe(1);
+        expect(test.state().reports[uuid(1)].status).toBe('sent');
+    });
+
     it('takes over a claim left by a process that is gone', async () => {
         const test = setup();
         test.addDump(1, 60_000);
