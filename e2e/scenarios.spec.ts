@@ -605,7 +605,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         expect(messages).toContain('Window created');
         expect(entries).toContainEqual(
             expect.objectContaining({
-                kind: 'breadcrumb',
+                kind: 'event',
                 category: 'ui',
                 message: 'Demo started',
                 data: { scenario: 'renderer-throw' },
@@ -621,7 +621,7 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
         );
         expect(entries).toContainEqual(
             expect.objectContaining({
-                kind: 'breadcrumb',
+                kind: 'event',
                 category: 'network',
                 level: 'warning',
                 message: 'Request failed: GET app://bundle/settings.json',

@@ -4,6 +4,7 @@ import {
     existsSync,
     mkdirSync,
     mkdtempSync,
+    promises as fsPromises,
     readFileSync,
     readdirSync,
     statSync,
@@ -994,6 +995,75 @@ describe('NativeUploader', () => {
             expect(test.state().reports[uuid(2)].status).toBe('skipped');
         },
     );
+
+    /**
+     * The first time the uploader writes its state to the temporary file, another instance
+     * takes over the state lock, as it does when the holder stalls past the lock's limit,
+     * saves `saved` and is gone. Returns a function that undoes it.
+     */
+    const takeOverStateLock = (root: string, saved: object) => {
+        const statePath = join(root, 'native-uploads.json');
+        const writeFile = fsPromises.writeFile.bind(fsPromises);
+        let taken = false;
+        const spy = vi.spyOn(fsPromises, 'writeFile').mockImplementation(async (...args) => {
+            await writeFile(...args);
+            const path = String(args[0]);
+            if (!taken && path.startsWith(`${statePath}.`) && path.endsWith('.tmp')) {
+                taken = true;
+                writeFileSync(`${statePath}.lock`, '2147483646 another instance');
+                writeFileSync(statePath, JSON.stringify(saved));
+            }
+        });
+        return { restore: () => spy.mockRestore(), taken: () => taken };
+    };
+
+    it('does not write over what another instance saved after taking over its state lock', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        const other = { status: 'sent', runs: 1, at: NOW };
+        const takeover = takeOverStateLock(test.root, {
+            version: 1,
+            reports: { [uuid(9)]: other },
+        });
+        try {
+            expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+        } finally {
+            takeover.restore();
+        }
+        expect(takeover.taken()).toBe(true);
+        // The save that lost the lock was dropped; the next one merged with the other's.
+        expect(test.state().reports[uuid(9)]).toEqual(other);
+        expect(test.state().reports[uuid(1)].status).toBe('sent');
+    });
+
+    it("removes the unsaved state of a holder whose state lock it takes over, so it can't be saved later", async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        const statePath = join(test.root, 'native-uploads.json');
+        // A holder that stalled after writing its state, before putting it in place.
+        writeFileSync(`${statePath}.lock`, '2147483646 another instance');
+        const unsaved = `${statePath}.2147483646.tmp`;
+        writeFileSync(unsaved, JSON.stringify({ version: 1, reports: {} }));
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+        expect(existsSync(unsaved)).toBe(false);
+        expect(test.state().reports[uuid(1)].status).toBe('sent');
+    });
+
+    it('with rateLimit, makes no attempt when its state lock was taken over as it reserved one', async () => {
+        const test = setup({ rateLimit: true });
+        test.addDump(1, 60_000);
+        // The other instance reserved its own attempt for this hour.
+        const saved = { version: 1, reports: {}, lastAttemptAt: NOW - 1_000 };
+        const takeover = takeOverStateLock(test.root, saved);
+        try {
+            expect(await test.uploader().uploadEarlierDumps()).toBe(0);
+        } finally {
+            takeover.restore();
+        }
+        expect(takeover.taken()).toBe(true);
+        expect(test.fetch).not.toHaveBeenCalled();
+        expect(test.state()).toEqual(saved);
+    });
 
     it('takes over a claim left by a process that is gone', async () => {
         const test = setup();

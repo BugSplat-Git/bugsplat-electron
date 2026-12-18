@@ -148,15 +148,25 @@ async function removeOwn(path: string, token: string): Promise<void> {
     }
 }
 
+/** Releases a lock. `held()` says whether it is still this holder's, and not taken over. */
+type Lock = (() => Promise<void>) & { held: () => Promise<boolean> };
+
 /**
  * Create `path` exclusively, so only one process (another instance of the app may share the
  * crash database) holds it. One left by a process that is gone, or longer than `staleMs` ago,
- * is taken over. Resolves a function that releases it, or null when someone else holds it.
+ * is taken over, after `displace` is called with what that lock held. Resolves a function that
+ * releases it, or null when someone else holds it.
  */
-async function tryLock(path: string, staleMs: number): Promise<(() => Promise<void>) | null> {
+async function tryLock(
+    path: string,
+    staleMs: number,
+    displace?: (previous: string) => Promise<void>,
+): Promise<Lock | null> {
     await fs.mkdir(dirname(path), { recursive: true });
     const token = `${process.pid} ${randomUUID()}`;
-    const release = () => removeOwn(path, token);
+    const release: Lock = Object.assign(() => removeOwn(path, token), {
+        held: async () => (await fs.readFile(path, 'utf8').catch(() => null)) === token,
+    });
     if (await create(path, token)) {
         return release;
     }
@@ -176,6 +186,7 @@ async function tryLock(path: string, staleMs: number): Promise<(() => Promise<vo
         if (!(await isStale(path, staleMs))) {
             return null;
         }
+        await displace?.(await fs.readFile(path, 'utf8').catch(() => ''));
         await fs.rm(path, { force: true });
         return (await create(path, token)) ? release : null;
     } finally {
@@ -1052,15 +1063,10 @@ export class NativeUploader {
      */
     private reserveAttempt(): Promise<'reserved' | 'limited' | 'unknown'> {
         const run = this.saving.then(async () => {
-            let release: (() => Promise<void>) | null = null;
+            let release: Lock | null = null;
             const temporary = `${this.deps.statePath}.${process.pid}.tmp`;
             try {
-                while (
-                    !(release = await tryLock(
-                        `${this.deps.statePath}.lock`,
-                        NATIVE_UPLOAD_LIMITS.stateLockStaleMs,
-                    ))
-                ) {
+                while (!(release = await this.lockState())) {
                     await new Promise((resolve) => setTimeout(resolve, 50));
                 }
                 await this.merge();
@@ -1073,7 +1079,7 @@ export class NativeUploader {
                 }
                 this.state.lastAttemptAt = this.now();
                 await fs.writeFile(temporary, JSON.stringify(this.state));
-                await fs.rename(temporary, this.deps.statePath);
+                await this.commit(temporary, release);
                 return 'reserved' as const;
             } catch (error) {
                 this.deps.logger.warn('cannot reserve a rate-limited upload attempt', error);
@@ -1086,24 +1092,54 @@ export class NativeUploader {
         return run;
     }
 
+    /**
+     * The lock every instance takes to save the state. A holder that stalls past the lock's
+     * limit, as when the computer sleeps, is taken for gone and its lock is taken over. Its
+     * temporary file is removed first, so the state it merged before that can't go in place
+     * once another instance has saved: see `commit()`.
+     */
+    private lockState(): Promise<Lock | null> {
+        return tryLock(
+            `${this.deps.statePath}.lock`,
+            NATIVE_UPLOAD_LIMITS.stateLockStaleMs,
+            async (previous) => {
+                const pid = Number(previous.split(' ')[0]);
+                if (Number.isInteger(pid) && pid > 0) {
+                    await fs
+                        .rm(`${this.deps.statePath}.${pid}.tmp`, { force: true })
+                        .catch(() => undefined);
+                }
+            },
+        );
+    }
+
+    /**
+     * Put the state written to `temporary` in place, unless the lock was taken over meanwhile:
+     * then another instance saves in this one's place. What this one merged is older than
+     * that, and putting it in place would drop the entries and the attempt time the other one
+     * recorded. It rejects instead, and the next save starts from a fresh merge.
+     */
+    private async commit(temporary: string, lock: Lock): Promise<void> {
+        if (!(await lock.held())) {
+            await fs.rm(temporary, { force: true }).catch(() => undefined);
+            throw new Error('the lock on the state file was taken over while saving');
+        }
+        await fs.rename(temporary, this.deps.statePath);
+    }
+
     /** Merge with the file and write it back, under a lock other instances respect. */
     private async write(): Promise<void> {
         const temporary = `${this.deps.statePath}.${process.pid}.tmp`;
-        let release: (() => Promise<void>) | null = null;
+        let release: Lock | null = null;
         try {
             // Never write unlocked: a lock its holder abandoned is taken over once stale.
-            while (
-                !(release = await tryLock(
-                    `${this.deps.statePath}.lock`,
-                    NATIVE_UPLOAD_LIMITS.stateLockStaleMs,
-                ))
-            ) {
+            while (!(release = await this.lockState())) {
                 await new Promise((resolve) => setTimeout(resolve, 50));
             }
             const saving = [...this.unsaved];
             await this.merge();
             await fs.writeFile(temporary, JSON.stringify(this.state));
-            await fs.rename(temporary, this.deps.statePath);
+            await this.commit(temporary, release);
             await release();
             release = null;
             for (const id of saving) {
