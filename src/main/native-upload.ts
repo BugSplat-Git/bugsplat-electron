@@ -757,12 +757,17 @@ export class NativeUploader {
                 const untilSessionMs =
                     this.deps.sessionNow() -
                     Math.max(0, this.now() - dump.mtimeMs - NATIVE_UPLOAD_LIMITS.settleMs);
-                const recording = await this.deps
-                    .currentAttachments(untilSessionMs)
-                    .catch(() => [] as BugSplatAttachment[]);
-                if (await this.keepReplay(dump.id, recording)) {
+                let recording: BugSplatAttachment[] | null = null;
+                try {
+                    recording = await this.deps.currentAttachments(untilSessionMs);
+                } catch (error) {
+                    // Not taken for a dump that has no files: it would be sent without them.
+                    this.deps.logger.warn(`cannot read the files for crash dump ${dump.id}`, error);
+                }
+                if (recording && (await this.keepReplay(dump.id, recording))) {
                     continue;
                 }
+                // Held back, with its time kept for a launch that reads the run's directory.
                 failed.add(dump.id);
                 const holding = [...this.held.values()].filter(Boolean).length;
                 this.held.set(
@@ -1131,7 +1136,8 @@ export class NativeUploader {
     /**
      * Take in what another instance sharing the state file recorded: per dump, the newer entry
      * wins, and on a tie a final one (sent or skipped) beats `trying`, so a dump it sent stays
-     * sent.
+     * sent. Of two `trying` entries the one more runs have tried wins, whatever their times: the
+     * wall clock may have gone back between launches, and the count must not.
      */
     private async merge(): Promise<void> {
         const disk = await this.readState();
@@ -1142,11 +1148,14 @@ export class NativeUploader {
             const mine = this.state.reports[id];
             // A final state (sent, skipped) beats `trying` whatever the clocks say: a dump is
             // never tried again once one is recorded.
+            const later =
+                mine?.status === 'trying' && report.status === 'trying' && report.runs !== mine.runs
+                    ? report.runs > mine.runs
+                    : !!mine && report.at > mine.at;
             const newer =
                 !mine ||
                 (mine.status === 'trying' && report.status !== 'trying') ||
-                (report.at > mine.at &&
-                    (mine.status === 'trying') === (report.status === 'trying'));
+                (later && (mine.status === 'trying') === (report.status === 'trying'));
             if (!this.pruned.has(id) && newer) {
                 this.state.reports[id] = report;
             }

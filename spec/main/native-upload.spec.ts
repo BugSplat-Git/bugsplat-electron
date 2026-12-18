@@ -824,6 +824,26 @@ describe('NativeUploader', () => {
         );
     });
 
+    it('counts every run that tried a dump, though the wall clock went back between them', async () => {
+        const test = setup();
+        test.addDump(1, 2 * 3_600_000);
+        const offline = () =>
+            test.responses.push(
+                ...Array.from(
+                    { length: NATIVE_UPLOAD_LIMITS.retryDelaysMs.length + 1 },
+                    () => new Error('offline'),
+                ),
+            );
+        offline();
+        expect(await test.uploader().uploadEarlierDumps()).toBe(0);
+        expect(test.state().reports[uuid(1)]).toMatchObject({ status: 'trying', runs: 1 });
+        // The wall clock is set back an hour before the next launch: its entry looks older.
+        test.advance(-3_600_000);
+        offline();
+        expect(await test.uploader().uploadEarlierDumps()).toBe(0);
+        expect(test.state().reports[uuid(1)]).toMatchObject({ status: 'trying', runs: 2 });
+    });
+
     it('keeps a dump sent once the clock went back after it was marked trying', async () => {
         const test = setup();
         test.addDump(1, 60_000);
@@ -1475,6 +1495,30 @@ describe('NativeUploader', () => {
         expect(test.currentAttachments).toHaveBeenCalledTimes(count);
         expect(test.posted).toHaveLength(NATIVE_UPLOAD_LIMITS.heldSnapshots);
         expect(uploader.preserving).toBe(true);
+    });
+
+    it("holds back this run's dump when its files cannot be read, for a later launch to send with them", async () => {
+        const test = setup({ replay: false });
+        const crashed = test.uploader();
+        const scan = () =>
+            (crashed as unknown as { uploadNewDumps(): Promise<void> }).uploadNewDumps();
+        test.advance(10_000);
+        test.addDump(1, 2_000, 'completed', {}, test.mine);
+        test.currentAttachments.mockRejectedValueOnce(new Error('cannot read the recording'));
+        await scan();
+        // Not sent without its files, on this pass or a later one, and the run stays.
+        await scan();
+        expect(test.posted).toHaveLength(0);
+        expect(test.currentAttachments).toHaveBeenCalledTimes(1);
+        expect(crashed.preserving).toBe(true);
+        const cutoff = join(test.root, 'native-upload-cutoffs', uuid(1));
+        expect(Number(readFileSync(cutoff, 'utf8'))).toBe(test.sessionNow() - 1_000);
+
+        // A later launch reads the run's directory.
+        writeJournal(test.journalDirectory(test.mine), NOW - 3_600_000);
+        test.advance(600_000);
+        expect(await test.uploader(randomUUID()).uploadEarlierDumps()).toBe(1);
+        expect(messagesOf(test.posted[0].files[BREADCRUMBS_FILE])).toEqual(['step 1', 'step 2']);
     });
 
     it('goes by the time its run kept for a dump whose files that run could not keep', async () => {
