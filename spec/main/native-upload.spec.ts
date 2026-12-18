@@ -645,57 +645,6 @@ describe('NativeUploader', () => {
         expect(test.state().reports[uuid(1)].status).toBe('sent');
     });
 
-    it('sends a dump once when two instances share the crash database', async () => {
-        const test = setup();
-        test.addDump(1, 60_000);
-        test.addDump(2, 120_000);
-        const [first, second] = [test.uploader(), test.uploader()];
-        await Promise.all([first.uploadEarlierDumps(), second.uploadEarlierDumps()]);
-        // The second read the state before the first sent anything; it must not undo that.
-        const third = test.uploader();
-        await first.uploadEarlierDumps();
-        await second.uploadEarlierDumps();
-        await third.uploadEarlierDumps();
-        expect(test.posted.map((post) => post.files.upload_file_minidump).sort()).toEqual([
-            `${uuid(1)}.dmp`,
-            `${uuid(2)}.dmp`,
-        ]);
-        expect(test.state().reports[uuid(1)].status).toBe('sent');
-        expect(test.state().reports[uuid(2)].status).toBe('sent');
-    });
-
-    it('keeps a dump another instance sent in the same millisecond it was marked trying', async () => {
-        const test = setup();
-        test.addDump(1, 60_000);
-        const statePath = join(test.root, 'native-uploads.json');
-        const write = (status: string) =>
-            writeFileSync(
-                statePath,
-                JSON.stringify({
-                    version: 1,
-                    reports: { [uuid(1)]: { status, runs: 1, at: NOW } },
-                }),
-            );
-        write('trying');
-        const uploader = test.uploader();
-        await uploader.keepEarlierReplays();
-        write('sent');
-        expect(await uploader.uploadEarlierDumps()).toBe(0);
-        expect(test.posted).toHaveLength(0);
-        expect(test.state().reports[uuid(1)].status).toBe('sent');
-    });
-
-    it('leaves a dump to the live instance that claimed it, and its claim in place', async () => {
-        const test = setup();
-        test.addDump(1, 60_000);
-        const claim = join(test.root, 'native-upload-claims', uuid(1));
-        mkdirSync(dirname(claim), { recursive: true });
-        writeFileSync(claim, `${process.pid} another-instance`);
-        expect(await test.uploader().uploadEarlierDumps()).toBe(0);
-        expect(test.posted).toHaveLength(0);
-        expect(readFileSync(claim, 'utf8')).toBe(`${process.pid} another-instance`);
-    });
-
     it.skipIf(process.platform === 'win32')(
         'keeps the copy of a recording private to the user',
         async () => {
@@ -995,36 +944,6 @@ describe('NativeUploader', () => {
         expect(readdirSync(kept)).toEqual([]);
     });
 
-    it('keeps its claim on a dump it sent until that is saved, so a second instance cannot send it again', async () => {
-        const test = setup();
-        test.addDump(1, 60_000);
-        const statePath = join(test.root, 'native-uploads.json');
-        const claim = join(test.root, 'native-upload-claims', uuid(1));
-        // The state can't be written while a directory has its temporary file's name.
-        const temporary = `${statePath}.${process.pid}.tmp`;
-        mkdirSync(temporary);
-        const first = test.uploader();
-        expect(await first.uploadEarlierDumps()).toBe(1);
-        expect(existsSync(statePath)).toBe(false);
-        expect(existsSync(claim)).toBe(true);
-
-        // A second instance starts while the first is running. Nothing on disk says the dump
-        // was sent, so only the claim keeps it from sending the dump again.
-        test.live.add(test.mine);
-        const second = test.uploader(randomUUID());
-        expect(await second.uploadEarlierDumps()).toBe(0);
-        expect(test.posted).toHaveLength(1);
-
-        // The first instance's next save, for another dump, records both and gives the claim up.
-        rmSync(temporary, { recursive: true });
-        test.addDump(2, 1_000_000);
-        expect(await first.uploadEarlierDumps()).toBe(1);
-        expect(test.state().reports[uuid(1)].status).toBe('sent');
-        expect(existsSync(claim)).toBe(false);
-        expect(await second.uploadEarlierDumps()).toBe(0);
-        expect(test.posted).toHaveLength(2);
-    });
-
     it('keeps the files of a dump that is written while it clears out leftovers', async () => {
         const test = setup();
         const kept = join(test.root, 'native-upload-replays');
@@ -1074,20 +993,6 @@ describe('NativeUploader', () => {
         expect(test.state().reports[uuid(1)].status).toBe('sent');
     });
 
-    it('leaves a dump for a later pass when it cannot check whether another instance sent it', async () => {
-        const test = setup();
-        test.addDump(1, 60_000);
-        const uploader = test.uploader();
-        expect(await uploader.keepEarlierReplays()).toBe(true);
-        // Unreadable from here on: another instance may have recorded the dump as sent.
-        const statePath = join(test.root, 'native-uploads.json');
-        mkdirSync(statePath);
-        expect(await uploader.uploadEarlierDumps()).toBe(0);
-        expect(test.fetch).not.toHaveBeenCalled();
-        rmSync(statePath, { recursive: true });
-        expect(await uploader.uploadEarlierDumps()).toBe(1);
-    });
-
     it.skipIf(process.platform === 'win32')(
         'with rateLimit, makes no attempt while the time of the last one cannot be read',
         async () => {
@@ -1111,202 +1016,6 @@ describe('NativeUploader', () => {
             expect(test.state().reports[uuid(2)].status).toBe('skipped');
         },
     );
-
-    /**
-     * The first time the uploader writes its state to the temporary file, another instance
-     * takes over the state lock, as it does when the holder stalls past the lock's limit,
-     * saves `saved` and is gone. Returns a function that undoes it.
-     */
-    const takeOverStateLock = (root: string, saved: object) => {
-        const statePath = join(root, 'native-uploads.json');
-        const writeFile = fsPromises.writeFile.bind(fsPromises);
-        let taken = false;
-        const spy = vi.spyOn(fsPromises, 'writeFile').mockImplementation(async (...args) => {
-            await writeFile(...args);
-            const path = String(args[0]);
-            // The state's own temporary file, not the one a lock's token is written to.
-            if (!taken && path === `${statePath}.${process.pid}.tmp`) {
-                taken = true;
-                writeFileSync(`${statePath}.lock`, '2147483646 another instance');
-                writeFileSync(statePath, JSON.stringify(saved));
-            }
-        });
-        return { restore: () => spy.mockRestore(), taken: () => taken };
-    };
-
-    it('does not write over what another instance saved after taking over its state lock', async () => {
-        const test = setup();
-        test.addDump(1, 60_000);
-        const other = { status: 'sent', runs: 1, at: NOW };
-        const takeover = takeOverStateLock(test.root, {
-            version: 1,
-            reports: { [uuid(9)]: other },
-        });
-        try {
-            expect(await test.uploader().uploadEarlierDumps()).toBe(1);
-        } finally {
-            takeover.restore();
-        }
-        expect(takeover.taken()).toBe(true);
-        // The save that lost the lock was dropped; the next one merged with the other's.
-        expect(test.state().reports[uuid(9)]).toEqual(other);
-        expect(test.state().reports[uuid(1)].status).toBe('sent');
-    });
-
-    it("removes the unsaved state of a holder whose state lock it takes over, so it can't be saved later", async () => {
-        const test = setup();
-        test.addDump(1, 60_000);
-        const statePath = join(test.root, 'native-uploads.json');
-        // A holder that stalled after writing its state, before putting it in place.
-        writeFileSync(`${statePath}.lock`, '2147483646 another instance');
-        const unsaved = `${statePath}.2147483646.tmp`;
-        writeFileSync(unsaved, JSON.stringify({ version: 1, reports: {} }));
-        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
-        expect(existsSync(unsaved)).toBe(false);
-        expect(test.state().reports[uuid(1)].status).toBe('sent');
-    });
-
-    it('with rateLimit, makes no attempt when its state lock was taken over as it reserved one', async () => {
-        const test = setup({ rateLimit: true });
-        test.addDump(1, 60_000);
-        // The other instance reserved its own attempt for this hour.
-        const saved = { version: 1, reports: {}, lastAttemptAt: NOW - 1_000 };
-        const takeover = takeOverStateLock(test.root, saved);
-        try {
-            expect(await test.uploader().uploadEarlierDumps()).toBe(0);
-        } finally {
-            takeover.restore();
-        }
-        expect(takeover.taken()).toBe(true);
-        expect(test.fetch).not.toHaveBeenCalled();
-        expect(test.state()).toEqual(saved);
-    });
-
-    it('never has two instances hold a claim, though one stalls while it writes its own', async () => {
-        const test = setup();
-        test.addDump(1, 60_000);
-        const claim = join(test.root, 'native-upload-claims', uuid(1));
-        const other = randomUUID();
-        test.live.add(test.mine).add(other);
-        const first = test.uploader();
-        const second = test.uploader(other);
-
-        // The first instance stalls between creating the file its token goes in and writing
-        // the token, as `writeFile` does the two.
-        const writeFile = fsPromises.writeFile.bind(fsPromises);
-        let created = '';
-        let opened = (): void => undefined;
-        let resume = (): void => undefined;
-        const open = new Promise<void>((resolve) => (opened = resolve));
-        const stalled = new Promise<void>((resolve) => (resume = resolve));
-        const spy = vi.spyOn(fsPromises, 'writeFile').mockImplementation(async (...args) => {
-            if (created || !String(args[0]).startsWith(claim)) {
-                return writeFile(...args);
-            }
-            created = String(args[0]);
-            const handle = await fsPromises.open(created, 'wx');
-            opened();
-            await stalled;
-            await handle.writeFile(args[1] as string);
-            await handle.close();
-        });
-        // The second instance's upload waits until the first has gone on.
-        const post = test.fetch.getMockImplementation()!;
-        let release = (): void => undefined;
-        const posting = new Promise<void>((resolve) => (release = resolve));
-        test.fetch.mockImplementationOnce(async (url, init) => {
-            await posting;
-            return post(url, init);
-        });
-        try {
-            const stalling = first.uploadEarlierDumps();
-            await open;
-            // Long enough ago for a lock that names no run to be taken over.
-            const old = (Date.now() - NATIVE_UPLOAD_LIMITS.claimStaleMs - 60_000) / 1000;
-            utimesSync(created, old, old);
-            const sending = second.uploadEarlierDumps();
-            await vi.waitFor(() => expect(test.fetch).toHaveBeenCalledTimes(1));
-            resume();
-            expect(await stalling).toBe(0);
-            release();
-            expect(await sending).toBe(1);
-        } finally {
-            spy.mockRestore();
-        }
-        expect(test.posted).toHaveLength(1);
-        expect(existsSync(claim)).toBe(false);
-    });
-
-    it('takes a lock where files cannot be linked, by writing its token in place', async () => {
-        const test = setup();
-        test.addDump(1, 60_000);
-        const spy = vi
-            .spyOn(fsPromises, 'link')
-            .mockRejectedValue(Object.assign(new Error('not supported'), { code: 'EPERM' }));
-        try {
-            expect(await test.uploader().uploadEarlierDumps()).toBe(1);
-            expect(spy).toHaveBeenCalled();
-        } finally {
-            spy.mockRestore();
-        }
-        expect(test.state().reports[uuid(1)].status).toBe('sent');
-        expect(readdirSync(join(test.root, 'native-upload-claims'))).toEqual([]);
-    });
-
-    /** A lock taken `agoMs` ago by a process that is running, for the run `holder`. */
-    const heldLock = (path: string, holder: string, agoMs: number) => {
-        mkdirSync(dirname(path), { recursive: true });
-        const token = `${process.pid} ${randomUUID()} ${holder}`;
-        writeFileSync(path, token);
-        const taken = (Date.now() - agoMs) / 1000;
-        utimesSync(path, taken, taken);
-        return token;
-    };
-
-    it('leaves a dump claimed by a run that is still going, however old the claim', async () => {
-        const test = setup();
-        test.addDump(1, 60_000);
-        const holder = randomUUID();
-        test.live.add(holder);
-        const claim = join(test.root, 'native-upload-claims', uuid(1));
-        const token = heldLock(claim, holder, NATIVE_UPLOAD_LIMITS.claimStaleMs + 60_000);
-        // The holder may only have stalled: taking its claim would send the dump twice, and
-        // its release would remove the claim of whoever took it.
-        expect(await test.uploader().uploadEarlierDumps()).toBe(0);
-        expect(test.fetch).not.toHaveBeenCalled();
-        expect(readFileSync(claim, 'utf8')).toBe(token);
-
-        // Once that run is over the claim goes by its age, as one that names no run does.
-        test.live.delete(holder);
-        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
-    });
-
-    it('waits for a state lock held by a run that is still going, however old the lock', async () => {
-        const test = setup();
-        test.addDump(1, 60_000);
-        const holder = randomUUID();
-        test.live.add(holder);
-        const lock = join(test.root, 'native-uploads.json.lock');
-        const token = heldLock(lock, holder, NATIVE_UPLOAD_LIMITS.stateLockStaleMs + 60_000);
-        const sending = test.uploader().uploadEarlierDumps();
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        // Nothing is sent before the attempt is recorded, and recording it waits for the lock.
-        expect(readFileSync(lock, 'utf8')).toBe(token);
-        expect(test.fetch).not.toHaveBeenCalled();
-
-        // The holder finishes its save and releases the lock.
-        rmSync(lock);
-        expect(await sending).toBe(1);
-        expect(test.state().reports[uuid(1)].status).toBe('sent');
-    });
-
-    it('takes over a claim left by a process that is gone', async () => {
-        const test = setup();
-        test.addDump(1, 60_000);
-        mkdirSync(join(test.root, 'native-upload-claims'), { recursive: true });
-        writeFileSync(join(test.root, 'native-upload-claims', uuid(1)), '2147483646');
-        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
-    });
 
     it('sends the dump of a process that just went away with the current recording', async () => {
         const test = setup();
@@ -1404,18 +1113,6 @@ describe('NativeUploader', () => {
         test.advance(NATIVE_UPLOAD_LIMITS.rateLimitIntervalMs);
         test.addDump(3, 1_000);
         expect(await test.uploader().uploadEarlierDumps()).toBe(1);
-    });
-
-    it('with rateLimit, sends one dump an hour across two instances sharing the database', async () => {
-        const test = setup({ rateLimit: true });
-        test.addDump(1, 60_000);
-        test.addDump(2, 120_000);
-        const sent = await Promise.all([
-            test.uploader().uploadEarlierDumps(),
-            test.uploader(randomUUID()).uploadEarlierDumps(),
-        ]);
-        expect(sent[0] + sent[1]).toBe(1);
-        expect(test.posted).toHaveLength(1);
     });
 
     it('with rateLimit, makes one attempt, without retries, and leaves the dump for later', async () => {

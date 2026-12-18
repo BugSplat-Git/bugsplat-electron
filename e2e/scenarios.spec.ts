@@ -547,7 +547,13 @@ describe('@bugsplat/electron end-to-end (example app)', () => {
             // The survivor kept running, and nothing touched its recording.
             expect(survivor.child.exitCode).toBeNull();
             expect(existsSync(join(runs, survivorRun, 'replay', REPLAY_FILE))).toBe(true);
-            await crashpad.expectNone((request) => request !== crash, 5_000);
+            // Instances don't coordinate, so the survivor and the new launch may both send this
+            // dump. No other dump is sent.
+            const dump = crash.files.upload_file_minidump?.name;
+            await crashpad.expectNone(
+                (request) => request.files.upload_file_minidump?.name !== dump,
+                5_000,
+            );
         } finally {
             await Promise.all(others.map((running) => running.kill()));
         }
