@@ -159,17 +159,38 @@ async function isStale(path: string, staleMs: number, owner: LockOwner): Promise
     return !alive || Date.now() - stat.mtimeMs >= staleMs;
 }
 
-/** Create `path` holding `token`, unless it exists. */
+/**
+ * Create `path` holding `token`, unless it exists. The token is written to a file of its own,
+ * which is then linked to `path`: the lock is never there without its token. One caught half
+ * written would name no run, and could be taken over while its holder is still going.
+ */
 async function create(path: string, token: string): Promise<boolean> {
+    const written = `${path}.${process.pid}-${randomUUID()}.tmp`;
+    try {
+        await fs.writeFile(written, token, { flag: 'wx' });
+        await fs.link(written, path);
+        return true;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+            return false;
+        }
+        if (!(await fs.stat(written).catch(() => null))) {
+            throw error;
+        }
+        // The token was written and could not be linked: on to a file system without links.
+    } finally {
+        await fs.rm(written, { force: true }).catch(() => undefined);
+    }
     try {
         await fs.writeFile(path, token, { flag: 'wx' });
-        return true;
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
             return false;
         }
         throw error;
     }
+    // Written in place, so it may have been taken over half written: only if it is still ours.
+    return (await fs.readFile(path, 'utf8').catch(() => null)) === token;
 }
 
 /** Remove `path` if it still holds `token`, so a lock someone else took over is left alone. */

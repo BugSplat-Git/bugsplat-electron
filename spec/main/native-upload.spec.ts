@@ -1104,7 +1104,8 @@ describe('NativeUploader', () => {
         const spy = vi.spyOn(fsPromises, 'writeFile').mockImplementation(async (...args) => {
             await writeFile(...args);
             const path = String(args[0]);
-            if (!taken && path.startsWith(`${statePath}.`) && path.endsWith('.tmp')) {
+            // The state's own temporary file, not the one a lock's token is written to.
+            if (!taken && path === `${statePath}.${process.pid}.tmp`) {
                 taken = true;
                 writeFileSync(`${statePath}.lock`, '2147483646 another instance');
                 writeFileSync(statePath, JSON.stringify(saved));
@@ -1159,6 +1160,77 @@ describe('NativeUploader', () => {
         expect(takeover.taken()).toBe(true);
         expect(test.fetch).not.toHaveBeenCalled();
         expect(test.state()).toEqual(saved);
+    });
+
+    it('never has two instances hold a claim, though one stalls while it writes its own', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        const claim = join(test.root, 'native-upload-claims', uuid(1));
+        const other = randomUUID();
+        test.live.add(test.mine).add(other);
+        const first = test.uploader();
+        const second = test.uploader(other);
+
+        // The first instance stalls between creating the file its token goes in and writing
+        // the token, as `writeFile` does the two.
+        const writeFile = fsPromises.writeFile.bind(fsPromises);
+        let created = '';
+        let opened = (): void => undefined;
+        let resume = (): void => undefined;
+        const open = new Promise<void>((resolve) => (opened = resolve));
+        const stalled = new Promise<void>((resolve) => (resume = resolve));
+        const spy = vi.spyOn(fsPromises, 'writeFile').mockImplementation(async (...args) => {
+            if (created || !String(args[0]).startsWith(claim)) {
+                return writeFile(...args);
+            }
+            created = String(args[0]);
+            const handle = await fsPromises.open(created, 'wx');
+            opened();
+            await stalled;
+            await handle.writeFile(args[1] as string);
+            await handle.close();
+        });
+        // The second instance's upload waits until the first has gone on.
+        const post = test.fetch.getMockImplementation()!;
+        let release = (): void => undefined;
+        const posting = new Promise<void>((resolve) => (release = resolve));
+        test.fetch.mockImplementationOnce(async (url, init) => {
+            await posting;
+            return post(url, init);
+        });
+        try {
+            const stalling = first.uploadEarlierDumps();
+            await open;
+            // Long enough ago for a lock that names no run to be taken over.
+            const old = (Date.now() - NATIVE_UPLOAD_LIMITS.claimStaleMs - 60_000) / 1000;
+            utimesSync(created, old, old);
+            const sending = second.uploadEarlierDumps();
+            await vi.waitFor(() => expect(test.fetch).toHaveBeenCalledTimes(1));
+            resume();
+            expect(await stalling).toBe(0);
+            release();
+            expect(await sending).toBe(1);
+        } finally {
+            spy.mockRestore();
+        }
+        expect(test.posted).toHaveLength(1);
+        expect(existsSync(claim)).toBe(false);
+    });
+
+    it('takes a lock where files cannot be linked, by writing its token in place', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        const spy = vi
+            .spyOn(fsPromises, 'link')
+            .mockRejectedValue(Object.assign(new Error('not supported'), { code: 'EPERM' }));
+        try {
+            expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+            expect(spy).toHaveBeenCalled();
+        } finally {
+            spy.mockRestore();
+        }
+        expect(test.state().reports[uuid(1)].status).toBe('sent');
+        expect(readdirSync(join(test.root, 'native-upload-claims'))).toEqual([]);
     });
 
     /** A lock taken `agoMs` ago by a process that is running, for the run `holder`. */
