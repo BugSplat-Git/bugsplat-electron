@@ -798,6 +798,37 @@ describe('NativeUploader', () => {
         expect(uploader.preserving).toBe(false);
     });
 
+    it("goes on preserving when it could not look for a gone process's dump", async () => {
+        const test = setup();
+        const uploader = test.uploader();
+        await uploader.keepEarlierReplays();
+        // The dump folder can't be listed: a dump may be there, waiting for this run's files.
+        const spy = vi
+            .spyOn(fsPromises, 'readdir')
+            .mockRejectedValue(Object.assign(new Error('denied'), { code: 'EACCES' }));
+        try {
+            await expect(uploader.onProcessGone()).rejects.toThrow('denied');
+        } finally {
+            spy.mockRestore();
+        }
+        expect(uploader.preserving).toBe(true);
+    });
+
+    it('reports that it is preserving while it keeps the files of a dump it found by itself', async () => {
+        const test = setup();
+        // No process-gone notification came for it.
+        test.addDump(1, 60_000, 'completed', {}, test.mine);
+        const uploader = test.uploader();
+        let during: boolean | undefined;
+        test.currentAttachments.mockImplementationOnce(async () => {
+            during = uploader.preserving;
+            return [{ filename: REPLAY_FILE, data: new TextEncoder().encode('{"current":true}') }];
+        });
+        expect(await uploader.keepEarlierReplays()).toBe(true);
+        expect(during).toBe(true);
+        expect(uploader.preserving).toBe(false);
+    });
+
     it("keeps no empty recording, so a later pass can still keep the run's", async () => {
         const test = setup();
         test.addDump(1, 60_000);

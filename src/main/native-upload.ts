@@ -264,6 +264,8 @@ export class NativeUploader {
     private readonly runIds = new Map<string, string | null>();
     private readonly processTypes = new Map<string, string>();
     private waiting = 0;
+    /** A scan for a gone process's dump failed, so a dump may be waiting for this run's files. */
+    private unscanned = false;
     /** Dumps whose final state is not on disk yet: their recordings are kept until it is. */
     private readonly unsaved = new Set<string>();
     private retrySave: ReturnType<typeof setTimeout> | undefined;
@@ -406,6 +408,9 @@ export class NativeUploader {
         this.waiting += 1;
         try {
             return await this.sendGoneProcessDump();
+        } catch (error) {
+            this.unscanned = true;
+            throw error;
         } finally {
             this.waiting -= 1;
         }
@@ -416,7 +421,7 @@ export class NativeUploader {
      * a run that quits now must leave its directory for a later launch to take it from.
      */
     get preserving(): boolean {
-        return this.waiting > 0 || this.withheld.size > 0;
+        return this.waiting > 0 || this.withheld.size > 0 || this.unscanned;
     }
 
     private async sendGoneProcessDump(): Promise<number> {
@@ -556,12 +561,14 @@ export class NativeUploader {
             result.push(dump);
         }
         // This run's dumps go only once their files are kept; one that couldn't be is held
-        // back for another pass, and the run directory stays at quit for a later launch.
+        // back for another pass, and the run directory stays at quit for a later launch. They
+        // are withheld from before the save, so a quit while it is under way keeps the run too.
+        for (const dump of mine) {
+            this.withheld.add(dump.id);
+        }
         const failed = await this.keepCurrentReplay(mine);
         for (const dump of mine) {
-            if (failed.has(dump.id)) {
-                this.withheld.add(dump.id);
-            } else {
+            if (!failed.has(dump.id)) {
                 this.withheld.delete(dump.id);
                 result.push(dump);
             }
