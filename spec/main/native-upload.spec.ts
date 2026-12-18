@@ -42,7 +42,7 @@ import { buildMinidump } from '../helpers/minidump';
 const NOW = 1_800_000_000_000;
 const DAY = 24 * 60 * 60 * 1000;
 /** The recording a run leaves: a small BSR1 ring with one frame, as the multipart text of it. */
-function previousRecording(runId: string): Buffer {
+function previousRecording(runId: string, frameAt = NOW - DAY): Buffer {
     const ring = new ReplayRing({
         slotCount: 2,
         slotCapacity: 4096,
@@ -52,7 +52,7 @@ function previousRecording(runId: string): Buffer {
         sdkVersion: '1.0.0',
         runId,
     });
-    ring.add(Buffer.from('\xff\xd8 a frame', 'latin1'), 1, 1, NOW - DAY);
+    ring.add(Buffer.from('\xff\xd8 a frame', 'latin1'), 1, 1, frameAt);
     return ring.blob;
 }
 const uuid = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
@@ -176,11 +176,11 @@ function setup(options: { compress?: boolean; replay?: boolean; rateLimit?: bool
         utimesSync(path, at, at);
         return path;
     };
-    /** The recording a run left in its directory. */
-    const writeRun = (runId = earlier) => {
+    /** The recording a run left in its directory, its one screenshot taken at `frameAt`. */
+    const writeRun = (runId = earlier, frameAt?: number) => {
         const directory = runDirectory(runId);
         mkdirSync(directory, { recursive: true });
-        writeFileSync(join(directory, REPLAY_FILE), previousRecording(runId));
+        writeFileSync(join(directory, REPLAY_FILE), previousRecording(runId, frameAt));
         return directory;
     };
     const uploader = (runId = mine, carries?: { replay: boolean; breadcrumbs: boolean }) =>
@@ -374,6 +374,46 @@ describe('NativeUploader', () => {
         expect(messagesOf(test.posted[0].files[BREADCRUMBS_FILE])).toEqual(['step 1']);
     });
 
+    it("sends a child process's dump without a recording its run went on making", async () => {
+        const slack = NATIVE_UPLOAD_LIMITS.settleMs + NATIVE_UPLOAD_LIMITS.recordingSlackMs;
+        const test = setup();
+        // The run's newest screenshot was taken a minute after the dump was written.
+        test.addDump(1, 120_000);
+        test.writeRun(test.earlier, NOW - 60_000);
+        await test.uploader().uploadEarlierDumps();
+        expect(Object.keys(test.posted[0].files)).toEqual(['upload_file_minidump']);
+
+        // One taken as the run ended, just after the dump, still shows the crash.
+        const ended = setup();
+        ended.addDump(1, 120_000);
+        ended.writeRun(ended.earlier, NOW - 120_000 + slack);
+        await ended.uploader().uploadEarlierDumps();
+        expect(REPLAY_FILE in ended.posted[0].files).toBe(true);
+    });
+
+    it("sends a main-process dump with its run's recording, whenever that was made", async () => {
+        const test = setup();
+        // The crash ended the run, so every screenshot it left came before it, whatever the
+        // file times say.
+        test.addDump(1, 120_000, 'completed', { process_type: 'browser' });
+        test.writeRun(test.earlier, NOW - 60_000);
+        await test.uploader().uploadEarlierDumps();
+        expect(REPLAY_FILE in test.posted[0].files).toBe(true);
+    });
+
+    it("goes by the run's session clock for a child process's recording after a clock change", async () => {
+        const test = setup();
+        const rollback = -3_600_000;
+        // Written a minute before now on the session clock, an hour earlier on the wall clock.
+        test.addDump(1, 60_000 - rollback);
+        writeJournal(test.journalDirectory(test.earlier), NOW - 900_000, rollback);
+        // Taken a minute before the dump on the session clock: after it by the wall clock.
+        test.writeRun(test.earlier, NOW - 120_000);
+        await test.uploader().uploadEarlierDumps();
+        expect(REPLAY_FILE in test.posted[0].files).toBe(true);
+        expect(messagesOf(test.posted[0].files[BREADCRUMBS_FILE])).toEqual(['step 1']);
+    });
+
     it.each([
         { replay: true, breadcrumbs: false },
         { replay: false, breadcrumbs: true },
@@ -446,6 +486,29 @@ describe('NativeUploader', () => {
         expect(await test.uploader().uploadEarlierDumps()).toBe(1);
         expect(test.posted[0].files[REPLAY_FILE]).toBe(test.previous());
         expect(existsSync(join(test.root, 'native-upload-replays', uuid(1)))).toBe(false);
+    });
+
+    it('holds back a dump whose kept files cannot be read, and sends it with them later', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        const directory = test.writeRun();
+        expect(await test.uploader().keepEarlierReplays()).toBe(true);
+        // The run's directory is gone by the next launch: the kept copy is the only one.
+        rmSync(dirname(directory), { recursive: true, force: true });
+        const kept = join(test.root, 'native-upload-replays', uuid(1), '0');
+        const recording = readFileSync(kept);
+        // A directory in its place: reading it fails, and not because it is missing.
+        rmSync(kept);
+        mkdirSync(kept);
+        const uploader = test.uploader();
+        expect(await uploader.uploadEarlierDumps()).toBe(0);
+        expect(test.fetch).not.toHaveBeenCalled();
+        expect(existsSync(join(test.root, 'native-uploads.json'))).toBe(false);
+
+        rmSync(kept, { recursive: true });
+        writeFileSync(kept, recording);
+        expect(await uploader.uploadEarlierDumps()).toBe(1);
+        expect(test.posted[0].files[REPLAY_FILE]).toBe(test.previous());
     });
 
     it('gives up on an attempt that gets no response and tries again', async () => {
@@ -854,15 +917,15 @@ describe('NativeUploader', () => {
         test.addDump(1, 60_000);
         test.addDump(2, 120_000);
         test.writeRun();
-        const statePath = join(test.root, 'native-uploads.json');
-        // The state file can't be replaced while a directory has its name.
-        mkdirSync(statePath);
+        // The state can't be written while a directory has its temporary file's name.
+        const temporary = `${join(test.root, 'native-uploads.json')}.${process.pid}.tmp`;
+        mkdirSync(temporary);
         const uploader = test.uploader();
         await uploader.keepEarlierReplays();
         expect(await uploader.uploadEarlierDumps()).toBe(2);
         const kept = join(test.root, 'native-upload-replays');
         expect(readdirSync(kept).sort()).toEqual([uuid(1), uuid(2)]);
-        rmSync(statePath, { recursive: true });
+        rmSync(temporary, { recursive: true });
         // The next save, for another dump, records all three and drops their recordings.
         test.addDump(3, 1_000_000);
         expect(await uploader.uploadEarlierDumps()).toBe(1);
@@ -871,6 +934,66 @@ describe('NativeUploader', () => {
         ).toEqual(['sent', 'sent', 'sent']);
         expect(readdirSync(kept)).toEqual([]);
     });
+
+    it('sends nothing while it cannot read which dumps were sent, and keeps that record', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+        const statePath = join(test.root, 'native-uploads.json');
+        const saved = readFileSync(statePath);
+        // A directory in its place: reading it fails, and not because it is missing.
+        rmSync(statePath);
+        mkdirSync(statePath);
+        const uploader = test.uploader();
+        await expect(uploader.keepEarlierReplays()).rejects.toThrow();
+        await expect(uploader.uploadEarlierDumps()).rejects.toThrow();
+        expect(test.posted).toHaveLength(1);
+
+        rmSync(statePath, { recursive: true });
+        writeFileSync(statePath, saved);
+        // The same uploader reads it at its next pass, and finds the dump was sent.
+        expect(await uploader.uploadEarlierDumps()).toBe(0);
+        expect(test.posted).toHaveLength(1);
+        expect(test.state().reports[uuid(1)].status).toBe('sent');
+    });
+
+    it('leaves a dump for a later pass when it cannot check whether another instance sent it', async () => {
+        const test = setup();
+        test.addDump(1, 60_000);
+        const uploader = test.uploader();
+        expect(await uploader.keepEarlierReplays()).toBe(true);
+        // Unreadable from here on: another instance may have recorded the dump as sent.
+        const statePath = join(test.root, 'native-uploads.json');
+        mkdirSync(statePath);
+        expect(await uploader.uploadEarlierDumps()).toBe(0);
+        expect(test.fetch).not.toHaveBeenCalled();
+        rmSync(statePath, { recursive: true });
+        expect(await uploader.uploadEarlierDumps()).toBe(1);
+    });
+
+    it.skipIf(process.platform === 'win32')(
+        'with rateLimit, makes no attempt while the time of the last one cannot be read',
+        async () => {
+            const test = setup({ rateLimit: true });
+            test.addDump(1, 60_000);
+            expect(await test.uploader().uploadEarlierDumps()).toBe(1);
+            test.addDump(2, 30_000);
+            const statePath = join(test.root, 'native-uploads.json');
+            chmodSync(statePath, 0);
+            try {
+                await expect(test.uploader().uploadEarlierDumps()).rejects.toThrow();
+            } finally {
+                chmodSync(statePath, 0o644);
+            }
+            expect(test.posted).toHaveLength(1);
+            // Readable again and still within the hour: the limit holds, and the first dump
+            // is still recorded as sent.
+            expect(await test.uploader().uploadEarlierDumps()).toBe(0);
+            expect(test.posted).toHaveLength(1);
+            expect(test.state().reports[uuid(1)].status).toBe('sent');
+            expect(test.state().reports[uuid(2)].status).toBe('skipped');
+        },
+    );
 
     it('takes over a claim left by a process that is gone', async () => {
         const test = setup();

@@ -359,6 +359,18 @@ function toSessionTime(wallMs: number, readings: readonly JournalClock[]): numbe
     return wallMs - (readings.at(-1)?.clockOffsetMs ?? 0);
 }
 
+/**
+ * A wall-clock time (Unix ms) on the session clock of the run whose journal is in `directory`,
+ * through the clock offset in effect at that time. The same time when the run left no journal.
+ */
+export async function journalSessionTime(
+    directory: string,
+    wallMs: number,
+    throwOnReadError = false,
+): Promise<number> {
+    return toSessionTime(wallMs, clockReadings(await readJournal(directory, throwOnReadError)));
+}
+
 /** Read a journal directory back into the file a report carries. Never throws; `[]` when empty. */
 export async function readBreadcrumbDirectory(
     directory: string,

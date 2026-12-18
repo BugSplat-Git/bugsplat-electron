@@ -5,7 +5,11 @@ import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import type { Logger } from '../shared/logger';
-import { BREADCRUMBS_FILE, readBreadcrumbDirectory } from './breadcrumb-journal';
+import {
+    BREADCRUMBS_FILE,
+    journalSessionTime,
+    readBreadcrumbDirectory,
+} from './breadcrumb-journal';
 import { readMinidumpUploadInfo } from './minidump';
 import { RUN_CRASH_KEY } from './native';
 import type { FetchLike } from './options';
@@ -26,6 +30,12 @@ export const NATIVE_UPLOAD_LIMITS = {
     processGoneWaitMs: 15_000,
     /** A dump written less than this long ago may still be in progress. */
     settleMs: 1_000,
+    /**
+     * A child process's dump left for a later launch carries its run's recording only when the
+     * newest screenshot is no later than this after the dump. A later one means the run went on
+     * recording, and the screenshots no longer show the crash.
+     */
+    recordingSlackMs: 5_000,
     /** With `rateLimit`, as Crashpad does: no upload within this long of the last attempt. */
     rateLimitIntervalMs: 60 * 60 * 1000,
     /** Wait after the app is ready before sending dumps from earlier runs. */
@@ -264,24 +274,39 @@ export function buildUploadForm(
 
 /**
  * What a dump written by a run that is over carries, from that run's directories: its recording,
- * and its breadcrumbs. A main-process dump ends its run and takes all of them; a child process's
- * dump only those up to it, so it doesn't carry what followed. Rejects when a file can't be read.
+ * and its breadcrumbs. A main-process dump ends its run and takes all of them. A child process's
+ * dump takes the breadcrumbs up to it, and the recording only if the run stopped recording
+ * about then, so it doesn't carry what followed. Rejects when a file can't be read.
  */
 export async function readRunAttachments(
     directories: { replay?: string; breadcrumbs?: string },
     runId: string,
     dump: Dump,
 ): Promise<BugSplatAttachment[]> {
+    const until =
+        dump.processType === 'browser' ? undefined : dump.mtimeMs + NATIVE_UPLOAD_LIMITS.settleMs;
+    // Screenshots are stamped on the run's session clock. Its journal, when it kept one, says
+    // what the wall clock read then; without one the two clocks are taken to agree.
+    const untilSessionMs =
+        until === undefined || !directories.replay
+            ? undefined
+            : directories.breadcrumbs
+              ? await journalSessionTime(directories.breadcrumbs, until, true)
+              : until;
     return [
         ...(directories.replay
-            ? await readReplayDirectory(directories.replay, { runId, throwOnReadError: true })
+            ? await readReplayDirectory(directories.replay, {
+                  runId,
+                  newestBefore:
+                      untilSessionMs === undefined
+                          ? undefined
+                          : untilSessionMs + NATIVE_UPLOAD_LIMITS.recordingSlackMs,
+                  throwOnReadError: true,
+              })
             : []),
         ...(directories.breadcrumbs
             ? await readBreadcrumbDirectory(directories.breadcrumbs, {
-                  until:
-                      dump.processType === 'browser'
-                          ? undefined
-                          : dump.mtimeMs + NATIVE_UPLOAD_LIMITS.settleMs,
+                  until,
                   throwOnReadError: true,
               })
             : []),
@@ -319,6 +344,19 @@ export class NativeUploader {
             deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms).unref?.()));
         this.launchedAt = this.now();
         this.loaded = this.load();
+        // Each pass awaits it through ready(); a failed read is not an unhandled rejection.
+        this.loaded.catch(() => undefined);
+    }
+
+    /**
+     * The saved state, read before anything is kept or sent. A read that failed is tried again
+     * by the next pass; until one succeeds every pass rejects, so nothing is sent twice.
+     */
+    private ready(): Promise<void> {
+        const loaded = this.loaded.catch(() => this.load());
+        loaded.catch(() => undefined);
+        this.loaded = loaded;
+        return loaded;
     }
 
     private earlierDumps(): Promise<Dump[]> {
@@ -333,7 +371,7 @@ export class NativeUploader {
      * for `uploadEarlierDumps()`.
      */
     async keepEarlierReplays(): Promise<boolean> {
-        await this.loaded;
+        await this.ready();
         // Dumps past maxAgeMs are never sent, so their recordings aren't kept.
         const dumps = (await this.earlierDumps()).filter(
             (dump) => this.now() - dump.mtimeMs <= NATIVE_UPLOAD_LIMITS.maxAgeMs,
@@ -400,7 +438,7 @@ export class NativeUploader {
     }
 
     private async uploadNewDumps(): Promise<void> {
-        await this.loaded;
+        await this.ready();
         const dumps: Dump[] = [];
         for (const dump of await listDumps(this.deps.databasePath)) {
             if (!this.isPending(dump.id) || this.busy.has(dump.id)) {
@@ -436,7 +474,7 @@ export class NativeUploader {
     }
 
     private async sendGoneProcessDump(): Promise<number> {
-        await this.loaded;
+        await this.ready();
         const since = Math.max(this.launchedAt, this.now() - 5_000);
         const deadline = this.now() + NATIVE_UPLOAD_LIMITS.processGoneWaitMs;
         let sent = 0;
@@ -694,25 +732,42 @@ export class NativeUploader {
         }
     }
 
-    /** The recording kept for a dump, or null if none was kept. */
-    private async keptReplay(id: string): Promise<BugSplatAttachment[] | null> {
+    /** The recording kept for a dump, or null if none was kept or it can't be read now. */
+    private keptReplay(id: string): Promise<BugSplatAttachment[] | null> {
+        return this.readKeptReplay(id).catch(() => null);
+    }
+
+    /**
+     * The recording kept for a dump, or null if none was kept. Rejects when one was kept but
+     * a file of it can't be read now, so the caller can tell that from a dump that has none.
+     */
+    private async readKeptReplay(id: string): Promise<BugSplatAttachment[] | null> {
         const directory = this.replayDirectory(id);
+        let listing: string;
         try {
-            const names = JSON.parse(
-                await fs.readFile(join(directory, 'files.json'), 'utf8'),
-            ) as unknown;
-            if (!Array.isArray(names)) {
+            listing = await fs.readFile(join(directory, 'files.json'), 'utf8');
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
                 return null;
             }
-            const recording: BugSplatAttachment[] = [];
-            for (const [index, filename] of names.entries()) {
-                const data = await fs.readFile(join(directory, String(index)));
-                recording.push({ filename: String(filename), data: new Uint8Array(data) });
-            }
-            return recording;
+            throw error;
+        }
+        let names: unknown;
+        try {
+            names = JSON.parse(listing);
         } catch {
+            // Read, and not a list of files: there is nothing to wait for.
             return null;
         }
+        if (!Array.isArray(names)) {
+            return null;
+        }
+        const recording: BugSplatAttachment[] = [];
+        for (const [index, filename] of names.entries()) {
+            const data = await fs.readFile(join(directory, String(index)));
+            recording.push({ filename: String(filename), data: new Uint8Array(data) });
+        }
+        return recording;
     }
 
     private async dropReplay(id: string): Promise<void> {
@@ -744,8 +799,13 @@ export class NativeUploader {
             return false;
         }
         try {
-            // Another instance may have sent it since this one read the state.
-            await this.merge();
+            try {
+                // Another instance may have sent it since this one read the state.
+                await this.merge();
+            } catch {
+                // Whether it was sent can't be told now: it waits for a later pass.
+                return false;
+            }
             return this.isPending(dump.id) ? await this.send(dump) : false;
         } finally {
             await release();
@@ -769,6 +829,15 @@ export class NativeUploader {
                 this.deps.logger.warn(`skipping an unreadable crash dump: ${basename(dump.path)}`);
                 await this.mark(dump.id, 'skipped');
             }
+            return false;
+        }
+        // Read before the attempt is counted: files that were kept but can't be read now make
+        // the dump wait for a later pass, with its kept copy, rather than go without them.
+        let kept: BugSplatAttachment[] | null;
+        try {
+            kept = await this.readKeptReplay(dump.id);
+        } catch (error) {
+            this.deps.logger.warn(`cannot read the files kept for crash dump ${dump.id}`, error);
             return false;
         }
         const runs = (this.state.reports[dump.id]?.runs ?? 0) + 1;
@@ -797,7 +866,7 @@ export class NativeUploader {
         await this.mark(dump.id, 'trying', runs);
         const carries = this.deps.carries ?? { replay: true, breadcrumbs: true };
         // Kept at an earlier launch, maybe under other settings: only what is still on goes.
-        const attachments = ((await this.keptReplay(dump.id)) ?? []).filter(
+        const attachments = (kept ?? []).filter(
             (file) =>
                 (file.filename !== REPLAY_FILE || carries.replay) &&
                 (file.filename !== BREADCRUMBS_FILE || carries.breadcrumbs),
@@ -878,11 +947,22 @@ export class NativeUploader {
         }
     }
 
-    private readState(): Promise<UploadState | null> {
-        return fs
-            .readFile(this.deps.statePath, 'utf8')
-            .then(parseState)
-            .catch(() => null);
+    /**
+     * The saved state, or null when there is none yet. Rejects when the file is there but can't
+     * be read: taking it for empty would send dumps again and write over what it holds.
+     */
+    private async readState(): Promise<UploadState | null> {
+        let text: string;
+        try {
+            text = await fs.readFile(this.deps.statePath, 'utf8');
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+                return null;
+            }
+            this.deps.logger.warn('cannot read which crash dumps were sent', error);
+            throw error;
+        }
+        return parseState(text);
     }
 
     /**
