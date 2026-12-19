@@ -243,9 +243,10 @@ export interface BugSplatElectronOptions {
     experimentalMainProcessHangs?: boolean;
     /**
      * Experimental (the API and file format may change), opt-in, default `false`. Take a
-     * screenshot of the focused window once a second, keep the last 20 and attach them to crash,
-     * error and hang reports. Screenshots show everything on screen, including what people type:
-     * pause it around sensitive screens with `pauseReplay()`.
+     * screenshot once a second of the focused window, or of the window focused last while the app
+     * is in the background, keep the last 20 and attach them to crash, error and hang reports.
+     * Screenshots show everything on screen, including what people type: pause it around sensitive
+     * screens with `pauseReplay()`.
      */
     replay?: boolean | ReplayOptions;
     /**

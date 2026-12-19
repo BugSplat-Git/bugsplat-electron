@@ -60,9 +60,8 @@ const bugsplat = init({
     experimentalNativeRendererHangs: true,
     // Experimental: report main-process hangs with main's JavaScript stack.
     experimentalMainProcessHangs: true,
-    // Experimental: attach the last 20 seconds of the focused window as screenshots, one a
-    // second. They show everything on screen, typed text included: the page pauses replay with
-    // pauseReplay().
+    // Experimental: attach the last 20 screenshots of the window, taken one a second. They show
+    // everything on screen, typed text included: the page pauses replay with pauseReplay().
     replay: replayOn,
     // Experimental and off by default; the example turns them on. They go with every report,
     // native crashes included. Console messages (category log) can contain personal data:

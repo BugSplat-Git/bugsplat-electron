@@ -159,7 +159,7 @@ export class BugSplatElectron extends BugSplat {
         this.additionalFilePaths = [...paths];
     }
 
-    /** Leave a breadcrumb, sent with the next crash or error report. */
+    /** Leave a breadcrumb. While breadcrumbs are on, every report carries the latest 256. */
     addBreadcrumb(message: string, options?: BreadcrumbOptions): void {
         this.breadcrumbs?.add(message, options);
     }
