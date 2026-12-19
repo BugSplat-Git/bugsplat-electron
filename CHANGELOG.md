@@ -15,13 +15,6 @@
 
 * `PendingReport.title` is now `PendingReport.group`. A `beforePost` hook that reads or sets `report.title` on a feedback report must use `report.group`.
 
-Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
-
-* test: check the feedback group whether bugsplat posts it as group or title
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_01KepLhxeGV8ZuHjQDzeS3fR
-
 # [1.4.0](https://github.com/BugSplat-Git/bugsplat-electron/compare/v1.3.1...v1.4.0) (2026-12-18)
 
 
